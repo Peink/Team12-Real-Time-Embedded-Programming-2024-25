@@ -1,71 +1,38 @@
-#ifndef _DATA_FINGER_IMPL_H_
-#define _DATA_FINGER_IMPL_H_
+#pragma once
 
-#include <cstddef>
-#include <memory>
+#include <chrono>
+#include <mutex>
 #include <string>
 #include <thread>
-#include <unordered_map>
-#include <vector>
 
 #include "mutex_node.hpp"
-#include "serialInterface.hpp"
+#include "serialTermios.hpp"
 
-#define READ_BUF_LEN 2048
-
-class dataFingerImpl : public lcy::mutexNode {
+class dataFingerImpl final : public lcy::mutexNode {
  public:
-  dataFingerImpl();
-  ~dataFingerImpl();
+  enum class State { New, Starting, Ready, Busy, Offline, Stopped };
 
-  char readBuf_[READ_BUF_LEN] = {0};
+  explicit dataFingerImpl(std::string device = "/dev/ttyUSB0",
+                          std::string counter = HOME_PREFIX "fingerNum.txt",
+                          std::chrono::milliseconds timeout = std::chrono::seconds(2));
+  ~dataFingerImpl() override;
 
   void onInit() override;
-  void hasEventCallback(lcy::mutex_event_with_param& e) override;
-
-  typedef struct {
-    std::string port;
-    int baudrate;
-  } serialParam;
-
-  typedef enum {
-    SERIAL_RECEIVE_EVENT = 0,
-  } SERIAL_EVENT;
-
-  struct serial_with_params_event {
-    SERIAL_EVENT event_type;
-    void* params;
-    std::size_t size = 0;
-  };
-
-  class SerialEventCallbackInterface {
-    /**
-     * Called when a new sample is available.
-     * This needs to be implemented in a derived
-     * class by the client. Defined as abstract.
-     * \param e If serial receive data
-     **/
-   public:
-    virtual void hasEvent(serial_with_params_event& e) = 0;
-  };
-
-  void registerCallback(SerialEventCallbackInterface* ci) {
-    adsCallbackInterfaces.push_back(ci);
-  }
-
-  std::vector<std::shared_ptr<serialInterface>> serialList_;
+  void stop() override;
+  void hasEventCallback(lcy::mutex_event_with_param& event) override;
+  State state() const;
 
  private:
-  std::unordered_map<std::string, serialParam> serialmp_ = {
-      {"fingerEventInterFacePrint", {"/dev/ttyUSB0", 57600}},
-  };
-  std::shared_ptr<std::thread> serialDataCheckThread_;
-  void serialDataCheckRun_();
-  bool serialDataCheckFlag_ = true;
+  enum class Task { Verify, Enroll, Erase };
+  static const char* feedback(Task task, bool success);
+  void run();
 
-  std::vector<SerialEventCallbackInterface*> adsCallbackInterfaces;
-
-  void serialEvent(serial_with_params_event& e);
+  SerialTermios port_;
+  const std::string counter_;
+  const std::chrono::milliseconds timeout_;
+  std::thread worker_;
+  std::mutex lifecycle_;
+  mutable std::mutex mutex_;
+  State state_ = State::New;
+  Task task_ = Task::Verify;  // Valid only while Busy. There is no backlog.
 };
-
-#endif

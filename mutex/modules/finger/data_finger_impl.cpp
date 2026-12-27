@@ -1,115 +1,130 @@
 #include "data_finger_impl.hpp"
 
+#include <iostream>
+#include <utility>
+
 #include "fingerlib/finger.hpp"
-#include "serialTermios.hpp"
 
-#define VERIFICATION_NUM 15
+dataFingerImpl::dataFingerImpl(std::string device, std::string counter,
+                               std::chrono::milliseconds timeout)
+    : port_(std::move(device), 57600, "fingerprint"),
+      counter_(std::move(counter)), timeout_(timeout) {}
 
-static dataFingerImpl* this_ = nullptr;
-
-static fingerEventInterFace fingerPrint_;
-
-static void sendFingerPrintSerialData(const char* data, uint16_t data_len) {
-  if (this_ != nullptr) {
-    if (!this_->serialList_.empty()) {
-      for (const auto& serial : this_->serialList_) {
-        if (serial->name_ == "fingerEventInterFacePrint" && serial->isOpen_) {
-          serial->sendData(data, data_len);
-        }
-      }
-    }
-  }
-}
-
-dataFingerImpl::dataFingerImpl() { this_ = this; }
-
-dataFingerImpl::~dataFingerImpl() { serialDataCheckFlag_ = false; }
+dataFingerImpl::~dataFingerImpl() { stop(); }
 
 void dataFingerImpl::onInit() {
-  fingerPrint_.setUARTSendData(sendFingerPrintSerialData);
-  registerCallback(&fingerPrint_);
-  for (auto it : serialmp_) {
-    serialList_.push_back(std::make_shared<SerialTermios>(
-        it.second.port, it.second.baudrate, it.first));
-    if (!serialList_.back()->serialOpen()) {
-      printf("%s serial open failed on %s\r\n", it.first.c_str(),
-             it.second.port.c_str());
-    }
+  std::lock_guard<std::mutex> lifecycle(lifecycle_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != State::New) return;
+  if (!port_.serialOpen()) {
+    state_ = State::Offline;
+    std::cerr << "Fingerprint serial port unavailable\n";
+    return;
   }
-
-  serialDataCheckThread_ =
-      std::make_shared<std::thread>(&dataFingerImpl::serialDataCheckRun_, this);
-  serialDataCheckThread_->detach();
-
-  fingerPrint_.deviceCheck();
+  state_ = State::Starting;
+  try {
+    worker_ = std::thread(&dataFingerImpl::run, this);
+  } catch (...) {
+    port_.serialClose();
+    state_ = State::Offline;
+    throw;
+  }
 }
 
-void dataFingerImpl::hasEventCallback(lcy::mutex_event_with_param& e) {
-  switch (e.event_type) {
-    case KEY_PRESS_EVENT: {
-      if (e.param == nullptr) {
-        return;
-      } else {
-        int press_num = *(static_cast<int*>(e.param));
-        if (press_num == VERIFICATION_NUM) {
-          printf("please press finger\r\n");
-          if (fingerPrint_.press_FR()) {
-            printf("verify finger success\r\n");
-            playVideo("11.wav");
-          } else {
-            printf("verify finger failed\r\n");
-            playVideo("12.wav");
-          }
-        }
-      }
-    } break;
+void dataFingerImpl::stop() {
+  std::lock_guard<std::mutex> lifecycle(lifecycle_);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (state_ == State::Stopped) return;
+    state_ = State::Stopped;
+    port_.wake();
+  }
+  if (worker_.joinable()) worker_.join();
+  port_.serialClose();
+}
 
-    case ADD_FINGER_EVENT:{
-      if (fingerPrint_.Add_FR()) {
-        printf("add finger success \r\n");
-        playVideo("13.wav");
-      } else {
-        printf("add finger failed \r\n");
-        playVideo("14.wav");
-      }
-    }break;
+dataFingerImpl::State dataFingerImpl::state() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return state_;
+}
 
-    case DELETE_FINGER_EVENT:{
-      if (fingerPrint_.Del_FR()) {
-        printf("delete finger success \r\n");
-        playVideo("15.wav");
-      } else {
-        printf("delete finger failed \r\n");
-        playVideo("16.wav");
-      }
-    }break;
-    default:
+const char* dataFingerImpl::feedback(Task task, bool success) {
+  if (task == Task::Verify) return success ? "11.wav" : "12.wav";
+  if (task == Task::Enroll) return success ? "13.wav" : "14.wav";
+  return success ? "15.wav" : "16.wav";
+}
+
+void dataFingerImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
+  Task task;
+  switch (event.event_type) {
+    case KEY_PRESS_EVENT:
+      if (!event.param || *static_cast<const int*>(event.param) != 15) return;
+      task = Task::Verify;
       break;
+    case ADD_FINGER_EVENT: task = Task::Enroll; break;
+    case DELETE_FINGER_EVENT: task = Task::Erase; break;
+    default: return;
   }
-}
 
-void dataFingerImpl::serialDataCheckRun_() {
-  while (serialDataCheckFlag_) {
-    if (!serialList_.empty()) {
-      for (const auto& serial : serialList_) {
-        if (serial->isOpen_) {
-          const auto readLen = serial->receiveData(readBuf_, READ_BUF_LEN);
-          if (readLen > 0) {
-            serial_with_params_event e;
-            e.event_type = SERIAL_RECEIVE_EVENT;
-            e.params = readBuf_;
-            e.size = static_cast<std::size_t>(readLen);
-            serialEvent(e);
-          }
-        }
-      }
+  // The caller owns the event payload. Consume it synchronously and pass only
+  // a value to the worker. Never enqueue a privileged operation for later.
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (state_ == State::Stopped || state_ == State::New) return;
+    if (state_ == State::Ready) {
+      task_ = task;
+      state_ = State::Busy;
+      port_.wake();
+      return;
     }
-    usleep(20 * 1000);
   }
+  playVideo(feedback(task, false));
 }
 
-void dataFingerImpl::serialEvent(serial_with_params_event& e) {
-  for (auto& cb : adsCallbackInterfaces) {
-    cb->hasEvent(e);
+void dataFingerImpl::run() {
+  using fingerprint::Outcome;
+  fingerprint::Sensor sensor(port_, counter_, timeout_, [this] {
+    if (state() != State::Stopped) playVideo("10.wav");
+  });
+  sensor.start();
+  std::unique_lock<std::mutex> lock(mutex_);
+  while (state_ != State::Stopped && sensor.online()) {
+    state_ = State::Ready;
+    lock.unlock();
+    const bool requested = port_.waitForRequest();
+    lock.lock();
+    if (state_ == State::Stopped) return;
+    if (!requested || state_ != State::Busy) {
+      // A disconnect may coincide with request admission. Reject it once.
+      if (state_ == State::Busy) {
+        const auto task = task_;
+        lock.unlock();
+        playVideo(feedback(task, false));
+        lock.lock();
+      }
+      break;
+    }
+    const auto task = task_;
+    lock.unlock();
+
+    Outcome result = Outcome::Failed;
+    switch (task) {
+      case Task::Verify: result = sensor.verifyFinger(); break;
+      case Task::Enroll: result = sensor.enroll(); break;
+      case Task::Erase: result = sensor.eraseAll(); break;
+    }
+    if (result == Outcome::Uncertain) {
+      std::cerr << "Fingerprint database state uncertain. Check sensor and counter before restart.\n";
+    }
+    if (state() != State::Stopped) {
+      playVideo(result == Outcome::Uncertain ? "9.wav"
+                                            : feedback(task, result == Outcome::Success));
+    }
+    lock.lock();
+  }
+  if (state_ != State::Stopped) {
+    state_ = State::Offline;
+    port_.serialClose();
+    std::cerr << "Fingerprint session offline. Check sensor before restart.\n";
   }
 }
