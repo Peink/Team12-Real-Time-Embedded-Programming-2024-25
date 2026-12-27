@@ -31,6 +31,9 @@ if(BUILD_DEVICE)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(video_packet_test tests/video_packet_test.cpp)
+    add_test(NAME video_packet COMMAND video_packet_test)
+
     add_executable(dispatch_test tests/dispatch_test.cpp)
     target_include_directories(dispatch_test PRIVATE include)
     add_test(NAME dispatch COMMAND dispatch_test)
@@ -71,8 +74,7 @@ if(BUILD_TESTING)
             modules/keyBoard/data_keyboard_impl.cpp modules/keyBoard/keypad_state.cpp
             modules/keyBoard/pin_store.cpp)
         target_link_libraries(keypad_adapter_test PRIVATE device_headers PkgConfig::GPIOD)
-        target_link_options(keypad_adapter_test PRIVATE
-            -Wl,--wrap=system -Wl,--wrap=gpiod_chip_open_by_name)
+        target_link_options(keypad_adapter_test PRIVATE -Wl,--wrap=gpiod_chip_open_by_name)
         add_test(NAME keypad_adapter COMMAND keypad_adapter_test)
 
         add_executable(keypad_scan_test tests/keypad_scan_test.cpp
@@ -80,7 +82,6 @@ if(BUILD_TESTING)
             modules/keyBoard/pin_store.cpp)
         target_link_libraries(keypad_scan_test PRIVATE device_headers)
         target_include_directories(keypad_scan_test PRIVATE ${GPIOD_INCLUDE_DIRS})
-        target_link_options(keypad_scan_test PRIVATE -Wl,--wrap=system)
         add_test(NAME keypad_scan COMMAND keypad_scan_test)
 
         add_executable(erase_warning_test tests/erase_warning_test.cpp
@@ -89,5 +90,21 @@ if(BUILD_TESTING)
         target_include_directories(erase_warning_test PRIVATE ${GPIOD_INCLUDE_DIRS})
         add_test(NAME erase_warning COMMAND erase_warning_test)
         set_tests_properties(keypad_adapter keypad_scan erase_warning PROPERTIES TIMEOUT 10)
+
+        add_executable(finger_runtime_test tests/finger_runtime_test.cpp
+            modules/finger/data_finger_impl.cpp modules/finger/fingerlib/finger.cpp
+            modules/serial/serialTermios.cpp modules/serial/serialInterface.cpp)
+        target_link_libraries(finger_runtime_test PRIVATE device_headers)
+        target_link_options(finger_runtime_test PRIVATE -Wl,--wrap=write)
+        add_test(NAME finger_runtime COMMAND finger_runtime_test)
+        set_tests_properties(finger_runtime PROPERTIES TIMEOUT 20)
+
+        add_executable(camera_test tests/camera_test.cpp modules/camera/src/camera.cpp)
+        target_link_libraries(camera_test PRIVATE device_headers ${OpenCV_LIBS})
+        target_include_directories(camera_test PRIVATE ${OpenCV_INCLUDE_DIRS})
+        target_link_options(camera_test PRIVATE -Wl,--wrap=open -Wl,--wrap=ioctl
+            -Wl,--wrap=mmap -Wl,--wrap=munmap -Wl,--wrap=poll -Wl,--wrap=close)
+        add_test(NAME camera_buffers COMMAND camera_test)
+        add_subdirectory(bench)
     endif()
 endif()

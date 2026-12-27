@@ -185,8 +185,36 @@ mkdir -p aiView/build
 (cd aiView/build && qmake ../aiView.pro && make -j2)
 ```
 
-The viewer executable is `aiView/build/aiView`. Before a bench test, check
-the host in `aiView/zmq_subscriber.cpp` and ports 5557 and 5558.
+The viewer executable is `aiView/build/aiView`. Set `TEAM12_VIDEO_HOST`
+to the device address before a bench test. Video uses port 5557 and capture
+requests use 5558. Use Qt 5.15. Test the viewer without an external camera
+using `QT_QPA_PLATFORM=offscreen aiView/build/aiView --self-test`.
+
+### Runtime changes and measurements
+
+The scanner checks both keypad axes on a nominal 12 ms cadence. The
+dispatcher consumes copied events and invalidates a pending session on
+overflow, GPIO failure or a delay over 100 ms. Normal key pulses can coalesce.
+An alarm preempts feedback. A touch during an erase warning cancels it.
+Speech uses a bounded background player and never acknowledges an erase.
+SIGINT and SIGTERM stop producers before tearing down the callback registry.
+
+Set `TEAM12_ECHO_NEAR_US` from the installed pulse-echo sensor's calibration.
+The provisional 600 microseconds is **uncalibrated**. Ten consecutive valid
+near samples at one trigger per second activate the alarm. A timeout breaks
+the streak and cannot clear an active alarm. Check the actual sensor model
+before use. Missing or malformed `fingerNum.txt` disables enrollment. Only
+use an empty file for a known empty reader. Uncertain results, serial faults
+and unsolicited responses require inspection before restarting the session.
+
+The camera defaults to a single 640 x 480 RGB image and a 2-byte sequence
+number. Set `TEAM12_VIDEO_FORMAT=legacy` to include the former padding for
+older receivers. The updated viewer accepts both lengths. Override the
+capture path with `TEAM12_CAMERA_DEVICE`. Camera failures disable video
+independently of keyboard startup. Rebuild all libraries and the viewer.
+
+See [the C++17 benchmark protocol](mutex/bench/README.md) for replay options,
+per-event data, serial measurements and the limits of hardware-free tests.
 
 ### Hardware checks before running
 

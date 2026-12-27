@@ -30,7 +30,7 @@ jobs:
       - name: Build the Linux device modules and run CTest
         run: |
           make -C mutex arm
-          ctest --test-dir mutex/build/arm --output-on-failure
+          ctest --test-dir mutex/build/arm --output-on-failure -V
       - name: Check keypad and warning tests with ASan and UBSan
         if: matrix.runner == 'ubuntu-24.04'
         env:
@@ -39,8 +39,9 @@ jobs:
           cmake -S mutex -B mutex/build/sanitize -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake --build mutex/build/sanitize -j2 --target keypad_test keypad_matrix_test \
-            pin_store_test keypad_adapter_test keypad_scan_test erase_warning_test
-          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning'
+            pin_store_test keypad_adapter_test keypad_scan_test erase_warning_test \
+            finger_runtime_test camera_test video_packet_test
+          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|finger_runtime|camera_buffers|video_packet'
       - name: Check staged installation without starting hardware
         run: |
           make -C mutex install PREFIX="$RUNNER_TEMP/stage"
@@ -57,3 +58,28 @@ jobs:
           cd "$RUNNER_TEMP/viewer"
           qmake "$GITHUB_WORKSPACE/aiView/aiView.pro"
           make -j2
+          QT_QPA_PLATFORM=offscreen timeout 30 ./aiView --self-test
+      - name: Check out the fixed pre-optimization source for the same driver
+        uses: actions/checkout@v5
+        with:
+          ref: 4343b47aeaa6c4d0e770aa4f6e7e4c0354d5b585
+          persist-credentials: false
+          path: .baseline
+          sparse-checkout: mutex
+      - name: Replay independent key schedules with no echo on both revisions
+        run: |
+          cmake -S mutex -B mutex/build/arm -DTEAM12_BASELINE="$GITHUB_WORKSPACE/.baseline/mutex"
+          cmake --build mutex/build/arm --target replay_before replay_after -j2
+          mkdir -p measurements
+          for round in 1 2 3 4 5; do
+            order="before after"
+            if (( round % 2 == 0 )); then order="after before"; fi
+            for version in $order; do
+              mutex/build/arm/bench/replay_"$version" "measurements/${version}_${round}.csv" 25 200
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-${{ matrix.runner }}
+          path: measurements/*.csv
+          if-no-files-found: error
