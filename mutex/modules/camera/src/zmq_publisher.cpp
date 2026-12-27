@@ -1,16 +1,15 @@
 #include "zmq_publisher.hpp"
 
-#include <iostream>
 #include <string>
 
-void ZmqPublisher::onInit(const char* port) {
+ZmqPublisher::ZmqPublisher(zmq::context_t& context, const char* port)
+    : socket_(context, zmq::socket_type::pub) {
+  socket_.set(zmq::sockopt::linger, 0);
+  socket_.set(zmq::sockopt::sndhwm, 2);
   socket_.bind(std::string("tcp://*:") + port);
 }
 
-void ZmqPublisher::read(char* data, int size) {}
-
-void ZmqPublisher::write(const char* data, int size) {
-  if (!socket_.send(zmq::buffer(data, size), zmq::send_flags::none)) {
-    std::cerr << "ZeroMQ message was not sent\n";
-  }
+bool ZmqPublisher::write(const void* data, std::size_t size) {
+  return socket_.send(zmq::buffer(data, size), zmq::send_flags::dontwait)
+      .has_value();
 }

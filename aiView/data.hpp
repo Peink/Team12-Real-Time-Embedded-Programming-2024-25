@@ -1,30 +1,29 @@
-#ifndef DATA_HPP
-#define DATA_HPP
+#pragma once
 
-#include <memory>
+#include <QImage>
+
+#include <atomic>
 #include <mutex>
 #include <thread>
 
 #include "zmq_subscriber.hpp"
 
-#define DATA_LEN 480 * 640 * 3 * 2 + sizeof(uint16_t)
-
-extern char recv_data[DATA_LEN];
-extern std::mutex data_mutex;
-extern bool capture_flag;
-
-class data_interface {
- public:
-  ~data_interface() { thread_run_flag = false; }
-  void init();
-
- private:
-  std::unique_ptr<std::thread> data_thread_;
-  std::unique_ptr<std::thread> order_thread_;
-  void data_run_();
-  void order_run_();
-
-  bool thread_run_flag = true;
+struct DisplayFrame {
+  QImage image;
+  bool capture = false;
 };
 
-#endif  // DATA_HPP
+class VideoReceiver {
+ public:
+  explicit VideoReceiver(VideoEndpoints endpoints);
+  ~VideoReceiver();
+  void stop();
+  DisplayFrame take();
+
+ private:
+  void run(VideoEndpoints endpoints);
+  std::atomic<bool> running_{true};
+  std::mutex mutex_;
+  DisplayFrame latest_;
+  std::thread worker_;
+};

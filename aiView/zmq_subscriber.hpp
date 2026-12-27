@@ -1,15 +1,23 @@
-#ifndef _ZMQ_SUBSCRIBER_H_
-#define _ZMQ_SUBSCRIBER_H_
+#pragma once
+
 #include <zmq.hpp>
 
-class ZmqSubscriber {
- public:
-  void Init(const char* port);
-  size_t Read(void* data);
+#include <string>
 
- public:
-  zmq::context_t context_{1};
-  zmq::socket_t socket_{context_, zmq::socket_type::sub};
+struct VideoEndpoints {
+  std::string video;
+  std::string commands;
+  static VideoEndpoints configured();
 };
 
-#endif
+// Both sockets live on the receiver thread. No GUI objects are touched there.
+class ZmqSubscriber {
+ public:
+  explicit ZmqSubscriber(const VideoEndpoints& endpoints);
+  bool next(zmq::message_t& frame, bool& capture);
+
+ private:
+  zmq::context_t context_{1};
+  zmq::socket_t video_{context_, zmq::socket_type::sub};
+  zmq::socket_t commands_{context_, zmq::socket_type::sub};
+};

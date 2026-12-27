@@ -1,81 +1,64 @@
 #include "data_camera_impl.hpp"
 
-#include <assert.h>
-#include <unistd.h>
+#include <cstdlib>
+#include <iostream>
+#include <string_view>
+#include <vector>
 
-#include "shm.hpp"
+#include "../video_packet.hpp"
+#include "camera.hpp"
 #include "zmq_publisher.hpp"
 
-dataCameraImpl::dataCameraImpl() {}
-
-dataCameraImpl::~dataCameraImpl() { cameraDataFlag_ = false; }
-
 void dataCameraImpl::onInit() {
-  int width = 640;
-  int height = 480;
-  camera_.onInit("/dev/video0", height, width);
-  data_deBugView_interface_.onInit("5557");
-  order_interface_.onInit("5558");
-
-  cameraDataThread_ =
-      std::make_shared<std::thread>(&dataCameraImpl::cameraDataRun_, this);
-  cameraDataThread_->detach();
-}
-
-void dataCameraImpl::hasEventCallback(lcy::mutex_event_with_param& e) {
-  switch (e.event_type) {
-    case ECHO_DISTANCE_DANGER_EVENT: {
-      std::string capture_order = "start_capture";
-      order_interface_.write(capture_order.data(), capture_order.size());
-    } break;
-
-    default:
-      break;
+  if (worker_.joinable()) return;
+  captureRequested_ = false;
+  running_ = true;
+  try {
+    worker_ = std::thread(&dataCameraImpl::run, this);
+  } catch (const std::exception& error) {
+    running_ = false;
+    std::cerr << "Camera worker unavailable: " << error.what() << '\n';
   }
 }
 
-void dataCameraImpl::toChar(cv::Mat* out_mat_) {
-  // cv::Mat* rgb_frame = &vis_.out_mat;
-  cv::Mat* rgb_frame = out_mat_;
-  // Convert the RGB Mat object to a char array
-  // printf("rows: %d, cols: %d, channels: %d\r\n", rgb_frame->rows,
-  //        rgb_frame->cols, rgb_frame->channels());
-  const int rows = rgb_frame->rows;
-  const int cols = rgb_frame->cols;
-  const int channels = rgb_frame->channels();
-  // uint32_t dataSize = rgb_frame.channels() * rgb_frame.rows *
-  // rgb_frame.cols; Iterate through the Mat object and copy the data into a char array
+void dataCameraImpl::stop() {
+  running_ = false;
+  if (worker_.joinable()) worker_.join();
+}
 
-  for (int y = 0; y < rows; ++y) {
-    for (int x = 0; x < cols; ++x) {
-      for (int c = 0; c < channels; ++c) {
-        // Get the data in the Mat object and convert it to char type
-        ImgRgbData_.push_back(
-            static_cast<char>(rgb_frame->at<cv::Vec3b>(y, x)[c]));
+void dataCameraImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
+  if (event.event_type == ECHO_DISTANCE_DANGER_EVENT && running_)
+    captureRequested_ = true;
+}
+
+void dataCameraImpl::run() {
+  using namespace team12::video;
+  try {
+    const char* path = std::getenv("TEAM12_CAMERA_DEVICE");
+    const char* format = std::getenv("TEAM12_VIDEO_FORMAT");
+    const bool legacy = format && std::string_view(format) == "legacy";
+    Camera camera;
+    camera.start(path && *path ? path : "/dev/video0");
+
+    // Keep both ZeroMQ sockets on their creating thread for their full lifetime.
+    zmq::context_t context(1);
+    ZmqPublisher video(context, "5557");
+    ZmqPublisher commands(context, "5558");
+    std::vector<std::uint8_t> packet(legacy ? kLegacySize : kCompactSize);
+    std::uint16_t sequence = 0;
+    while (running_) {
+      if (captureRequested_.exchange(false))
+        commands.write(kCapture, sizeof(kCapture) - 1);
+      if (!camera.readFrame() || !running_) continue;
+      const auto& rgb = camera.rgb();
+      if (encode(packet.data(), packet.size(), sequence, rgb.data,
+                 static_cast<std::size_t>(rgb.dataend - rgb.data), rgb.step[0])) {
+        video.write(packet.data(), packet.size());
+        ++sequence;
       }
     }
+  } catch (const std::exception& error) {
+    std::cerr << "Camera disabled: " << error.what() << '\n';
   }
-}
-
-#define SENDDATALEN 480 * 640 * 3 * 2 + sizeof(uint16_t)
-static char sendData[SENDDATALEN] = {0};
-static uint16_t numss = 0;
-
-void dataCameraImpl::cameraDataRun_() {
-  camera_.startCapturing();
-  while (cameraDataFlag_) {
-    if (camera_.readFrame()) {
-      ImgRgbData_.clear();
-      cv::Mat init_mat = camera_.getRgbMat();
-      toChar(&init_mat);
-      memset(sendData, 0, SENDDATALEN);
-      memcpy(sendData, &numss, sizeof(uint16_t));
-      memcpy(sendData + sizeof(uint16_t), ImgRgbData_.data(),
-             ImgRgbData_.size());
-      data_deBugView_interface_.write(sendData, SENDDATALEN);
-      numss++;
-    }
-    usleep(5 * 1000);
-  }
-  camera_.stopCapturing();
+  running_ = false;
 }

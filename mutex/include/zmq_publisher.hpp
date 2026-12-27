@@ -1,20 +1,13 @@
-#ifndef _ZMQ_PUBLISHER_H_
-#define _ZMQ_PUBLISHER_H_
-
-#include <stdio.h>
+#pragma once
 
 #include <zmq.hpp>
+#include <cstddef>
 
 class ZmqPublisher {
  public:
-  ZmqPublisher() = default;
-  ~ZmqPublisher() = default;
-  void onInit(const char* port);
-  void read(char* data, int size);
-  void write(const char* data, int size);
+  ZmqPublisher(zmq::context_t& context, const char* port);
+  bool write(const void* data, std::size_t size);
 
  private:
-  zmq::context_t context_{1};
-  zmq::socket_t socket_{context_, zmq::socket_type::pub};
+  zmq::socket_t socket_;
 };
-#endif

@@ -1,64 +1,80 @@
 #include "shm.hpp"
 
-#include <iostream>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-Shm::Shm(size_t size) : Shm_size_(size) {}
+#include <cerrno>
+#include <climits>
+#include <cstring>
 
-void Shm::onInit(int size) {
-  Shm_size_ = size;
-  if ((fd_ = shm_open(SHM_FILE, O_CREAT | O_RDWR, 0777)) == -1) {
-    perror("Shm_open");
-    exit(1);
-  }
+namespace {
+constexpr char kName[] = "/shared_memory";
+constexpr char kWrite[] = "/shared_write_sem";
+constexpr char kRead[] = "/shared_read_sem";
+}  // namespace
 
-  if (ftruncate(fd_, Shm_size_) == -1) {
-    perror("ftruncate");
-    exit(1);
-  }
-
-  if ((shared_mem_ = (char*)mmap(NULL, Shm_size_, PROT_READ | PROT_WRITE,
-                                 MAP_SHARED, fd_, 0)) == MAP_FAILED) {
-    perror("mmap");
-    exit(1);
-  }
-
-  write_sem_ = sem_open(SEM_WRITE_FILE, O_CREAT | O_EXCL | O_RDWR, 0666, 1);
-  if (write_sem_ == SEM_FAILED) {
-    if (errno == EEXIST) {
-      write_sem_ = sem_open(SEM_WRITE_FILE, 1);
-    }
-    if (write_sem_ == SEM_FAILED) {
-      perror("write sem_open:");
-      write_sem_ = nullptr;
-      return;
-    }
-  }
-
-  read_sem_ = sem_open(SEM_READ_FILE, O_CREAT | O_EXCL | O_RDWR, 0666, 0);
-  if (read_sem_ == SEM_FAILED) {
-    if (errno == EEXIST) {
-      read_sem_ = sem_open(SEM_READ_FILE, 0);
-    }
-    if (read_sem_ == SEM_FAILED) {
-      perror("read sem_open:");
-      read_sem_ = nullptr;
-      return;
-    }
-  }
+Shm::Shm(std::size_t size) {
+  if (size <= INT_MAX) onInit(static_cast<int>(size));
 }
 
-void Shm::write(const char* data, int len) {
-  if (shared_mem_ != nullptr) {
-    if (write_sem_ == nullptr) {
-      std::cout << "sem_ is nullptr" << std::endl;
-    }
-    if (len > Shm_size_) len = Shm_size_;
-    sem_wait(write_sem_);
-    memcpy(shared_mem_, data, len);
-    sem_post(read_sem_);
-  } else {
-    std::cout << "shared_mem is nullptr" << std::endl;
+Shm::~Shm() { reset(); }
+
+void Shm::reset() {
+  if (memory_) munmap(memory_, size_);
+  if (writable_ != SEM_FAILED) sem_close(writable_);
+  if (readable_ != SEM_FAILED) sem_close(readable_);
+  if (owner_) {
+    if (writable_ != SEM_FAILED) sem_unlink(kWrite);
+    if (readable_ != SEM_FAILED) sem_unlink(kRead);
+    shm_unlink(kName);
   }
+  writable_ = readable_ = SEM_FAILED;
+  memory_ = nullptr;
+  size_ = 0;
+  owner_ = false;
 }
 
-void Shm::read(char* data, int len) {}
+bool Shm::onInit(int size) {
+  if (size <= 0 || memory_) return false;
+  int fd = shm_open(kName, O_CREAT | O_EXCL | O_RDWR, 0600);
+  owner_ = fd >= 0;
+  if (!owner_ && errno == EEXIST) fd = shm_open(kName, O_RDWR, 0);
+  if (fd < 0) return false;
+  struct stat status{};
+  const bool valid = owner_ ? ftruncate(fd, size) == 0
+                            : fstat(fd, &status) == 0 && status.st_size == size;
+  void* mapping = valid ? mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                               MAP_SHARED, fd, 0) : MAP_FAILED;
+  close(fd);
+  if (mapping == MAP_FAILED) {
+    reset();
+    return false;
+  }
+  memory_ = static_cast<char*>(mapping);
+  size_ = static_cast<std::size_t>(size);
+  const int flags = owner_ ? O_CREAT | O_EXCL : 0;
+  writable_ = sem_open(kWrite, flags, 0600, 1);
+  readable_ = sem_open(kRead, flags, 0600, 0);
+  if (writable_ == SEM_FAILED || readable_ == SEM_FAILED) {
+    reset();
+    return false;
+  }
+  return true;
+}
+
+bool Shm::write(const char* data, int len) {
+  if (!memory_ || !data || len <= 0 || static_cast<std::size_t>(len) > size_ ||
+      sem_trywait(writable_) != 0) return false;
+  std::memcpy(memory_, data, len);
+  std::memset(memory_ + len, 0, size_ - len);
+  return sem_post(readable_) == 0;
+}
+
+bool Shm::read(char* data, int len) {
+  if (!memory_ || !data || len <= 0 || static_cast<std::size_t>(len) > size_ ||
+      sem_trywait(readable_) != 0) return false;
+  std::memcpy(data, memory_, len);
+  return sem_post(writable_) == 0;
+}

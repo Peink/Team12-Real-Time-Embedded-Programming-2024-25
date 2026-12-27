@@ -1,168 +1,126 @@
 #include "camera.hpp"
 
-Camera::Camera(const char* deviceName, int height, int width)
-    : fd_(-1), height_(height), width_(width), bufferCount_(0) {
-  deviceName_ = std::string(deviceName);
-  ImgRgbDataSize_ = height * width * 3;
-  ImgRgbData_ = new char[ImgRgbDataSize_];
+#include <fcntl.h>
+#include <linux/videodev2.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include <cerrno>
+#include <climits>
+#include <stdexcept>
+#include <system_error>
+
+#include "../video_packet.hpp"
+
+namespace {
+int control(int fd, unsigned long op, void* arg) {
+  int status;
+  do {
+    status = ioctl(fd, op, arg);
+  } while (status < 0 && errno == EINTR);
+  return status;
 }
 
-uint32_t Camera::getImgRgbSize() { return ImgRgbDataSize_; }
+void requireIoctl(int fd, unsigned long op, void* arg, const char* name) {
+  if (control(fd, op, arg) < 0)
+    throw std::system_error(errno, std::generic_category(), name);
+}
+}  // namespace
 
-const char* Camera::getImgRgb() { return ImgRgbData_; }
+void Camera::start(const char* device) {
+  using namespace team12::video;
+  if (fd_ >= 0 || !device) throw std::logic_error("Invalid camera start");
+  fd_ = open(device, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+  if (fd_ < 0) throw std::system_error(errno, std::generic_category(), device);
 
-int Camera::onInit(const char* deviceName, int height, int width) {
-  height_ = height;
-  width_ = width;
+  v4l2_format format{};
+  format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  format.fmt.pix.width = kWidth;
+  format.fmt.pix.height = kHeight;
+  format.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
+  format.fmt.pix.field = V4L2_FIELD_NONE;
+  requireIoctl(fd_, VIDIOC_S_FMT, &format, "VIDIOC_S_FMT");
+  const auto& actual = format.fmt.pix;
+  if (actual.width != kWidth || actual.height != kHeight ||
+      actual.pixelformat != V4L2_PIX_FMT_MJPEG)
+    throw std::runtime_error("Camera requires 640x480 MJPEG");
 
-  deviceName_ = std::string(deviceName);
-  ImgRgbDataSize_ = height * width * 3;
-  ImgRgbData_ = new char[ImgRgbDataSize_];
+  v4l2_requestbuffers request{};
+  request.type = format.type;
+  request.count = buffers_.size();
+  request.memory = V4L2_MEMORY_MMAP;
+  requireIoctl(fd_, VIDIOC_REQBUFS, &request, "VIDIOC_REQBUFS");
+  if (request.count == 0 || request.count > buffers_.size())
+    throw std::runtime_error("Unsupported camera buffer count");
 
-  // Open the camera device
-  fd_ = open(deviceName_.data(), O_RDWR);
-  if (fd_ == -1) {
-    throw std::runtime_error("Failed to open camera device");
+  for (unsigned i = 0; i < request.count; ++i) {
+    v4l2_buffer buffer{};
+    buffer.index = i;
+    buffer.type = request.type;
+    buffer.memory = request.memory;
+    requireIoctl(fd_, VIDIOC_QUERYBUF, &buffer, "VIDIOC_QUERYBUF");
+    void* data = mmap(nullptr, buffer.length, PROT_READ | PROT_WRITE,
+                      MAP_SHARED, fd_, buffer.m.offset);
+    if (data == MAP_FAILED)
+      throw std::system_error(errno, std::generic_category(), "mmap");
+    buffers_[mapped_++] = {data, buffer.length};
+    requireIoctl(fd_, VIDIOC_QBUF, &buffer, "VIDIOC_QBUF");
   }
-
-  struct v4l2_capability cap = {0};
-  if (ioctl(fd_, VIDIOC_QUERYCAP, &cap) == -1) {
-    close(fd_);
-    throw std::runtime_error("Failed to query camera capabilities");
-  }
-
-  /*Set the video format*/
-  struct v4l2_format fmt = {0};
-  fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  fmt.fmt.pix.width = width_;
-  fmt.fmt.pix.height = height_;
-  fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
-  fmt.fmt.pix.field = V4L2_FIELD_NONE;
-  if (ioctl(fd_, VIDIOC_S_FMT, &fmt) == -1) {
-    close(fd_);
-    throw std::runtime_error("Failed to set video format");
-  }
-
-  memset(&fmt, 0, sizeof(fmt));
-  fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (ioctl(fd_, VIDIOC_G_FMT, &fmt) < 0) {
-    perror("Get format failed:");
-    return -1;
-  }
-
-  if (fmt.fmt.pix.width == static_cast<uint32_t>(width_) &&
-      fmt.fmt.pix.height == static_cast<uint32_t>(height_) &&
-      fmt.fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG) {
-    // LOG_INFO("Set successful!\n");
-  } else {
-    // LOG_ERROR("Set failed!\n");
-    return -1;
-  }
-
-  /*Apply for kernel buffer queue*/
-  struct v4l2_requestbuffers reqbuffer;
-  reqbuffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  reqbuffer.count = 4;
-  reqbuffer.memory = V4L2_MEMORY_MMAP;  // Mapping method
-  if (ioctl(fd_, VIDIOC_REQBUFS, &reqbuffer) < 0) {
-    perror("Request Queue space failed:");
-    return -1;
-  }
-
-  /*Mapping to user space*/
-  struct v4l2_buffer mapbuffer;
-  int i;
-  mapbuffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  for (i = 0; i < 4; i++) {
-    mapbuffer.index = i;
-    if (ioctl(fd_, VIDIOC_QUERYBUF, &mapbuffer) < 0) {
-      perror("Kernel space queue failed:");
-      return -1;
-    }
-    mptr_[i] =
-        (unsigned char*)mmap(NULL, mapbuffer.length, PROT_READ | PROT_WRITE,
-                             MAP_SHARED, fd_, mapbuffer.m.offset);
-    size_[i] = mapbuffer.length;
-    // Finished using
-    if (ioctl(fd_, VIDIOC_QBUF, &mapbuffer) < 0) {
-      perror("Return failed:");
-      return -1;
-    }
-  }
-
-  // LOG_INFO("Camera init success");
-  return 0;
+  auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  requireIoctl(fd_, VIDIOC_STREAMON, &type, "VIDIOC_STREAMON");
+  streaming_ = true;
 }
 
-void Camera::startCapturing() {
-  // Start video streaming
-  enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (ioctl(fd_, VIDIOC_STREAMON, &type) == -1) {
-    throw std::runtime_error("Failed to start capturing");
+Camera::~Camera() noexcept {
+  if (streaming_) {
+    auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    control(fd_, VIDIOC_STREAMOFF, &type);
   }
-}
-
-void Camera::stopCapturing() {
-  // Stop video streaming
-  enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (ioctl(fd_, VIDIOC_STREAMOFF, &type) == -1) {
-    throw std::runtime_error("Failed to stop capturing");
-  }
+  for (std::size_t i = 0; i < mapped_; ++i)
+    munmap(buffers_[i].data, buffers_[i].length);
+  if (fd_ >= 0) close(fd_);
 }
 
 bool Camera::readFrame() {
-  // Read and write camera frame data from memory map
-  readbuffer_.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (ioctl(fd_, VIDIOC_DQBUF, &readbuffer_) < 0) {
-    perror("Capture failed:");
-    return false;
+  using namespace team12::video;
+  if (!streaming_) return false;
+  pollfd ready{fd_, POLLIN, 0};
+  const int result = poll(&ready, 1, 100);
+  if (!result || (result < 0 && errno == EINTR)) return false;
+  if (result < 0 || (ready.revents & (POLLERR | POLLHUP | POLLNVAL)))
+    throw std::runtime_error("Camera disconnected");
+
+  v4l2_buffer buf{};
+  buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  buf.memory = V4L2_MEMORY_MMAP;
+  if (control(fd_, VIDIOC_DQBUF, &buf) < 0) {
+    if (errno == EAGAIN) return false;
+    throw std::system_error(errno, std::generic_category(), "VIDIOC_DQBUF");
   }
-  // Display on LCD
-  // LOG_INFO("read frame success, index : {}, lenght: {}", readbuffer_.index,
-  //          size_[readbuffer_.index]);
-  if (!MJPEGConvertRGB()) {
-    // LOG_INFO("MJEPG convert to RBG success");
-  } else {
-    // LOG_ERROR("MJEPG convert to RBG failed");
-    return false;
-  }
-  // Notify the kernel that it has finished using
-  if (ioctl(fd_, VIDIOC_QBUF, &readbuffer_) < 0) {
-    perror("return failed:");
-    return false;
-  }
-  return true;
-}
-
-int Camera::MJPEGConvertRGB() {
-  // Convert MJPEG data to OpenCV Mat object
-  mjpeg_frame = cv::imdecode(
-      cv::Mat(1, size_[readbuffer_.index], CV_8UC1, mptr_[readbuffer_.index]),
-      cv::IMREAD_COLOR);
-  if (mjpeg_frame.empty()) {
-    std::cerr << "Unable to decode MJPEG data into Mat object" << std::endl;
-    return -1;
-  }
-  // 
-
-  cv::cvtColor(mjpeg_frame, rgb_frame_, cv::COLOR_BGR2RGB);
-
-  return 0;
-}
-
-cv::Mat Camera::getRgbMat() { return rgb_frame_; }
-
-cv::Mat Camera::getBgrMat() { return mjpeg_frame; }
-
-Camera::Camera() = default;
-
-Camera::~Camera() {
-  if (fd_ != -1) {
-    stopCapturing();
-    // Release the mapping space
-    for (int i = 0; i < 4; i++) {
-      munmap(mptr_[i], size_[i]);
+  // Return every dequeued slot, including bad JPEGs and exception paths.
+  cv::Mat bgr;
+  try {
+    if (buf.index < mapped_ && !(buf.flags & V4L2_BUF_FLAG_ERROR) &&
+        buf.bytesused && buf.bytesused <= buffers_[buf.index].length &&
+        buf.bytesused <= INT_MAX) {
+      const cv::Mat jpeg(1, static_cast<int>(buf.bytesused), CV_8UC1,
+                         buffers_[buf.index].data);
+      bgr = cv::imdecode(jpeg, cv::IMREAD_COLOR);
     }
-    close(fd_);
+  } catch (const cv::Exception&) {
+    bgr.release();
+  } catch (...) {
+    control(fd_, VIDIOC_QBUF, &buf);
+    throw;
   }
+  requireIoctl(fd_, VIDIOC_QBUF, &buf, "VIDIOC_QBUF");
+  if (bgr.cols != kWidth || bgr.rows != kHeight || bgr.type() != CV_8UC3)
+    return false;
+  cv::cvtColor(bgr, rgb_, cv::COLOR_BGR2RGB);
+  return true;
 }

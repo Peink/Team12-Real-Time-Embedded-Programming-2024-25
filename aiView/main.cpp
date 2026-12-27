@@ -4,20 +4,21 @@
 #include <QLocale>
 #include <QTranslator>
 
-int main(int argc, char *argv[])
-{
-    QApplication a(argc, argv);
+int viewerTest();
 
-    QTranslator translator;
-    const QStringList uiLanguages = QLocale::system().uiLanguages();
-    for (const QString &locale : uiLanguages) {
-        const QString baseName = "aiView_" + QLocale(locale).name();
-        if (translator.load(":/i18n/" + baseName)) {
-            a.installTranslator(&translator);
-            break;
-        }
+int main(int argc, char* argv[]) {
+  QApplication app(argc, argv);
+  if (app.arguments().contains("--self-test")) return viewerTest();
+
+  QTranslator translator;
+  const auto languages = QLocale::system().uiLanguages();
+  for (const auto& language : languages) {
+    if (translator.load(":/i18n/aiView_" + QLocale(language).name())) {
+      app.installTranslator(&translator);
+      break;
     }
-    MainWindow w;
-    w.show();
-    return a.exec();
+  }
+  MainWindow window;
+  window.show();
+  return app.exec();
 }

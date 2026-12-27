@@ -1,53 +1,47 @@
 #include "data.hpp"
 
-#include <unistd.h>
-
+#include <cstring>
 #include <iostream>
+#include <utility>
 
-char recv_data[DATA_LEN] = {0};
-char order_data[DATA_LEN] = {0};
-bool capture_flag = false;
-std::mutex data_mutex;
+#include "../mutex/modules/camera/video_packet.hpp"
 
-void data_interface::init() {
-  data_thread_ =
-      std::make_unique<std::thread>(&data_interface::data_run_, this);
-  data_thread_->detach();
+VideoReceiver::VideoReceiver(VideoEndpoints endpoints)
+    : worker_(&VideoReceiver::run, this, std::move(endpoints)) {}
 
-  order_thread_ =
-      std::make_unique<std::thread>(&data_interface::order_run_, this);
-  order_thread_->detach();
+VideoReceiver::~VideoReceiver() { stop(); }
+
+void VideoReceiver::stop() {
+  running_ = false;
+  if (worker_.joinable()) worker_.join();
 }
 
-void data_interface::data_run_() {
-  ZmqSubscriber camera_subscriber;
-  camera_subscriber.Init("5557");
-  while (thread_run_flag) {
-    std::unique_lock<std::mutex> locker(data_mutex);
-    memset(recv_data, 0, DATA_LEN);
-    int size = camera_subscriber.Read(recv_data);
-    locker.unlock();
-    if (size > 0) {
-      std::cout << "data size:  " << size << std::endl;
-    }
-    usleep(10000);
-  }
+DisplayFrame VideoReceiver::take() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return std::exchange(latest_, DisplayFrame{});
 }
 
-void data_interface::order_run_() {
-  ZmqSubscriber capture_subscriber;
-  capture_subscriber.Init("5558");
-  while (thread_run_flag) {
-    memset(order_data, 0, DATA_LEN);
-    int size = capture_subscriber.Read(order_data);
-    if (size > 0) {
-      std::cout << "order size:  " << size << std::endl;
-      printf("===================================== order :%s\r\n", order_data);
-      if (strncmp(order_data, "start_capture", strlen("start_capture")) == 0) {
-        capture_flag = true;
-        printf("capture flag = true\r\n");
-      }
+void VideoReceiver::run(VideoEndpoints endpoints) {
+  using namespace team12::video;
+  try {
+    ZmqSubscriber receiver(endpoints);
+    bool capture = false;
+    while (running_) {
+      zmq::message_t packet;
+      if (!receiver.next(packet, capture)) continue;
+      FrameView frame;
+      if (!decode(packet.data(), packet.size(), frame)) continue;
+
+      // The packet expires on the next iteration. Own the pixels before handoff.
+      QImage image(kWidth, kHeight, QImage::Format_RGB888);
+      if (image.isNull() || image.bytesPerLine() != kStride) continue;
+      std::memcpy(image.bits(), frame.rgb, kPixels);
+      std::lock_guard<std::mutex> lock(mutex_);
+      latest_.image = std::move(image);
+      latest_.capture = latest_.capture || capture;
+      capture = false;
     }
-    usleep(10000);
+  } catch (const std::exception& error) {
+    std::cerr << "Video receiver stopped: " << error.what() << '\n';
   }
 }

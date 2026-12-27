@@ -1,40 +1,26 @@
-#ifndef _SHM_H_
-#define _SHM_H_
+#pragma once
 
-#include <fcntl.h>
 #include <semaphore.h>
-#include <sys/mman.h>
-#include <sys/shm.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <cstddef>
 
-#include <cstring>
-#include <memory>
-#include <string>
-
-#define SHM_FILE "/shared_memory"
-#define SEM_WRITE_FILE "/shared_write_sem"
-#define SEM_READ_FILE "/shared_read_sem"
-
+// Optional, fixed-size single-slot mailbox. No camera code depends on it.
 class Shm {
  public:
   Shm() = default;
-  ~Shm() = default;
+  explicit Shm(std::size_t size);
+  ~Shm();
+  Shm(const Shm&) = delete;
+  Shm& operator=(const Shm&) = delete;
 
-  Shm(size_t size);
-
-  void onInit(int size);
-
-  void write(const char* data, int len);
-  void read(char* data, int len);
+  bool onInit(int size);
+  bool write(const char* data, int len);
+  bool read(char* data, int len);
 
  private:
-  size_t Shm_size_;  // 共享内存数据块大小
-
-  int fd_;  //>共享内存的文件描述符
-  char* shared_mem_ = nullptr;
-  sem_t* write_sem_ = nullptr;
-  sem_t* read_sem_ = nullptr;
+  void reset();
+  std::size_t size_ = 0;
+  char* memory_ = nullptr;
+  sem_t* writable_ = SEM_FAILED;
+  sem_t* readable_ = SEM_FAILED;
+  bool owner_ = false;
 };
-
-#endif
