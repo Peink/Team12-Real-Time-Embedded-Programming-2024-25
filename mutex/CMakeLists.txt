@@ -39,6 +39,14 @@ if(BUILD_TESTING)
     target_include_directories(fingerprint_test PRIVATE modules/finger)
     add_test(NAME fingerprint COMMAND fingerprint_test)
 
+    add_executable(keypad_test tests/keypad_test.cpp modules/keyBoard/keypad_state.cpp)
+    target_include_directories(keypad_test PRIVATE include)
+    add_test(NAME keypad_state COMMAND keypad_test)
+
+    add_executable(keypad_matrix_test tests/keypad_matrix_test.cpp)
+    target_include_directories(keypad_matrix_test PRIVATE include)
+    add_test(NAME keypad_matrix COMMAND keypad_matrix_test)
+
     if(BUILD_DEVICE)
         add_executable(serial_test tests/serial_test.cpp)
         target_link_libraries(serial_test PRIVATE serial)
