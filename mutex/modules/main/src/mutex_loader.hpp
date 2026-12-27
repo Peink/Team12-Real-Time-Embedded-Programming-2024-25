@@ -18,6 +18,7 @@ class mutexLoader {
   void stop();
 
  private:
+  std::unique_ptr<team12::timing::Recorder> timing_;
   std::vector<std::shared_ptr<mutexNode>> node_objs_;
   void createNode(const mutexNode::AudioSink& audio);
 };

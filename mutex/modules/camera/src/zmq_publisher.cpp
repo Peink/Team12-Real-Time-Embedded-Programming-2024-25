@@ -1,15 +1,19 @@
 #include "zmq_publisher.hpp"
 
-#include <string>
-
-ZmqPublisher::ZmqPublisher(zmq::context_t& context, const char* port)
+ZmqPublisher::ZmqPublisher(zmq::context_t& context, const std::string& host,
+                           const char* port)
     : socket_(context, zmq::socket_type::pub) {
   socket_.set(zmq::sockopt::linger, 0);
   socket_.set(zmq::sockopt::sndhwm, 2);
-  socket_.bind(std::string("tcp://*:") + port);
+  socket_.bind("tcp://" + host + ":" + port);
 }
 
 bool ZmqPublisher::write(const void* data, std::size_t size) {
-  return socket_.send(zmq::buffer(data, size), zmq::send_flags::dontwait)
-      .has_value();
+  try {
+    return socket_.send(zmq::buffer(data, size), zmq::send_flags::dontwait)
+        .has_value();
+  } catch (const zmq::error_t&) {
+    // The caller counts failed sends separately from camera failures.
+    return false;
+  }
 }

@@ -43,7 +43,7 @@ struct Recorder final : lcy::mutexNode {
   void hasEventCallback(lcy::mutex_event_with_param& event) override {
     // Four idle scans, five held, then three stable release scans.
     eventValid &= completedAxes >= 24 && event.event_type == KEY_PRESS_EVENT &&
-             event.param && *static_cast<int*>(event.param) == 6;
+                  event.eventId == 1 && event.param && *static_cast<int*>(event.param) == 6;
     ++events;
   }
 };
@@ -103,14 +103,46 @@ int main() {
   using namespace std::chrono_literals;
   auto done = finished.get_future();
   std::vector<std::shared_ptr<lcy::mutexNode>> nodes{std::make_shared<Recorder>()};
+  team12::timing::Recorder trace("", 256);
   bool completed;
   {
     dataKeyBoardImpl keyboard("");
     keyboard.setNodeCallbackInterfaceList(&nodes);
+    keyboard.setTimingRecorder(&trace);
     keyboard.onInit();
     completed = done.wait_for(2s) == std::future_status::ready;
   }
   for (const auto& line : lines) valid &= !line.owned;
+  using team12::timing::Stage;
+  unsigned scans = 0, published = 0, dequeued = 0, callbacks = 0;
+  std::int64_t released = 0, dispatched = 0;
+  for (std::size_t i = 0; i < trace.size(); ++i) {
+    const auto& row = trace.at(i);
+    valid &= row.startUs <= row.endUs;
+    switch (row.stage) {
+      case Stage::Scan:
+        valid &= row.event == 0;
+        ++scans;
+        break;
+      case Stage::Debounce:
+        valid &= row.event == 1 && row.depth == 1 && scans == 12;
+        released = row.endUs;
+        ++published;
+        break;
+      case Stage::Queue:
+        valid &= row.event == 1 && row.depth == 0 && row.startUs == released;
+        dispatched = row.endUs;
+        ++dequeued;
+        break;
+      case Stage::Callback:
+        valid &= row.event == 1 && row.startUs >= dispatched;
+        ++callbacks;
+        break;
+      default: valid = false;
+    }
+  }
+  valid &= trace.dropped() == 0 && scans >= 16 &&
+           published == 1 && dequeued == 1 && callbacks == 1;
   if (!completed || !valid || !eventValid || closes != 1 || edges != 10 || events != 1) {
     std::cerr << "Keypad scan failed: check axis pulses, release and cleanup\n";
     return 1;

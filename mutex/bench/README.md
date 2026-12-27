@@ -58,3 +58,74 @@ Track per-thread CPU, queue peaks, RSS, frame drops, disconnect recovery,
 and the worst run as well as the median. Repeat the mixed workload for two
 hours. Keep separate logs for simulated and physical tests. Real database
 erasure must never be part of the replay.
+
+## Board instrumentation
+
+Rebuild all device modules before testing. This guide distinguishes a replay
+with fake GPIO from a later physical bench test. The device build requires
+libgpiod 1.x. Confirm GPIO chip labels and line ownership, camera formats,
+serial device, kernel, CPU governor, power supply and cooling on the target.
+Keep private inputs outside the checkout. Use an isolated rig with no live
+lock actuator or reader database attached. Do not exercise erase operations.
+
+### Paired release comparison without peripherals
+
+Build the **same** replay driver against the tagged baseline and the candidate.
+
+```sh
+git worktree add --detach ../r3-baseline d1968bdf3b1a852ad176dd473cd1603000e83958
+cmake -S mutex -B mutex/build/arm -DCMAKE_BUILD_TYPE=Release \
+  -DTEAM12_V3="$PWD/../r3-baseline/mutex"
+cmake --build mutex/build/arm -j2 --target replay_v3 replay_after team12_trace_report team12_monitor
+bin=mutex/build/arm
+"$bin"/bench/replay_v3 v3.csv 25 200 1 1000
+"$bin"/bench/replay_after after.csv 25 200 1 1000
+TEAM12_TIMING_CSV=runtime.csv "$bin"/bench/replay_after instrumented.csv 25 200 1 1000
+"$bin"/team12_trace_report runtime.csv > stages.csv
+TEAM12_REPLAY_CPU=first "$bin"/bench/replay_after affinity.csv 25 200 1 1000
+```
+
+Use a fresh output directory per run. A 5 Hz smoke run lasts about five
+seconds. For the full comparison follow the repetition counts above.
+To measure instrumentation cost, compare the same revision with external
+scan tracing fixed and only the internal recorder switched on or off.
+Use P99.9 only with enough observations. Include loss and late counts.
+
+The optional replay-only scanner affinity can be an allowed CPU index or
+`first`. With no override the OS chooses. On an isolated Linux test bench
+with existing permission, `TEAM12_REPLAY_POLICY=rr` or `fifo` requests the
+lowest priority in that class and caps uninterrupted real-time CPU use at
+50 ms. Use an external timeout. Invalid configuration or scheduling failure
+invalidates the run. Do not elevate the application. CI exercises default
+and affinity modes. These variables cannot change the production lock.
+
+### Timing sources and counters
+
+- `TEAM12_TIMING_CSV` enables a preallocated 1,048,576-slot recorder.
+  Without this variable no recorder is allocated. Request a new file in a
+  private directory. Stop normally with SIGTERM or SIGINT for an export
+  after all producers join. No key values, PINs, frames or features are logged.
+  An existing file cannot be overwritten. Keep timing data private.
+- Each sample contains stage, anonymous event ID, monotonic start and end in
+  microseconds, queue depth and a loss field. Zero ID is uncorrelated.
+  Scan intervals use consecutive scan starts. Debounce starts at the first
+  observed fully idle scan completion. Queue ends at dispatch. Callback
+  includes the synchronous chain. Drive ends at the GPIO call return.
+  The report joins feedback requests and drive calls by event ID, counts
+  coalesced and suppressed requests separately and rejects incomplete or
+  truncated traces. The last summary field counts recorder drops.
+- For an independent analyzer, supply CSV with header `release_us,buzzer_us`
+  and one row per isolated release in increasing time order. Leave the
+  second column empty for a missing edge. Both timestamps must use the same
+  external clock. Run `team12_trace_report` on this file separately.
+  Allow the 500 ms ordinary feedback pulse to finish before the next
+  isolated input. A logic edge measures electrical drive, not audible sound.
+  Use an independent probe for acoustics. Do not subtract timestamps from
+  unrelated clocks.
+- Run `team12_monitor PID 7201 1000 > system.csv` against a process already
+  running for a two-hour trial. Repeat for the vision process. Output
+  includes CPU percentage per process and thread (one core is 100%),
+  process RSS in KiB, thermal zone 0 in millidegrees and CPU 0 frequency in
+  kHz. Verify the zone type. Missing counters and first CPU samples are NA.
+  Record Pi throttling flags before and after each run. Process exit or PID
+  reuse invalidates an unfinished run. The monitor is a separate process.

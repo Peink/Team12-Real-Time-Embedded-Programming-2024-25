@@ -8,7 +8,7 @@
 VideoEndpoints VideoEndpoints::configured() {
   const char* host = std::getenv("TEAM12_VIDEO_HOST");
   const auto prefix = std::string("tcp://") +
-                      (host && *host ? host : "192.168.143.8") + ":";
+                      (host && *host ? host : "127.0.0.1") + ":";
   return {prefix + "5557", prefix + "5558"};
 }
 

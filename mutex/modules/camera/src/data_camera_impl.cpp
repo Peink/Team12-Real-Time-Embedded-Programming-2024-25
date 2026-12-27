@@ -2,63 +2,69 @@
 
 #include <cstdlib>
 #include <iostream>
-#include <string_view>
-#include <vector>
 
-#include "../video_packet.hpp"
-#include "camera.hpp"
+#include "../camera_session.hpp"
 #include "zmq_publisher.hpp"
 
 void dataCameraImpl::onInit() {
+  std::lock_guard<std::mutex> lock(lifecycle_);
   if (worker_.joinable()) return;
-  captureRequested_ = false;
-  running_ = true;
+  captureRequestedNs_ = 0;
+  gate_.start();
   try {
     worker_ = std::thread(&dataCameraImpl::run, this);
   } catch (const std::exception& error) {
-    running_ = false;
+    gate_.stop();
     std::cerr << "Camera worker unavailable: " << error.what() << '\n';
   }
 }
 
 void dataCameraImpl::stop() {
-  running_ = false;
+  std::lock_guard<std::mutex> lock(lifecycle_);
+  gate_.stop();
   if (worker_.joinable()) worker_.join();
 }
 
 void dataCameraImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
-  if (event.event_type == ECHO_DISTANCE_DANGER_EVENT && running_)
-    captureRequested_ = true;
+  if (event.event_type == ECHO_DISTANCE_DANGER_EVENT && gate_.active())
+    captureRequestedNs_ = team12::video::monotonicNs();
 }
 
 void dataCameraImpl::run() {
   using namespace team12::video;
   try {
-    const char* path = std::getenv("TEAM12_CAMERA_DEVICE");
-    const char* format = std::getenv("TEAM12_VIDEO_FORMAT");
-    const bool legacy = format && std::string_view(format) == "legacy";
-    Camera camera;
-    camera.start(path && *path ? path : "/dev/video0");
+    const auto cfg = cameraConfig(std::getenv("TEAM12_CAMERA_DEVICE"),
+                                  std::getenv("TEAM12_CAMERA_FORMAT"),
+                                  std::getenv("TEAM12_VIDEO_FORMAT"),
+                                  std::getenv("TEAM12_VIDEO_BIND"));
 
-    // Keep both ZeroMQ sockets on their creating thread for their full lifetime.
+    // Keep sockets on the worker and retain subscriptions across device loss.
     zmq::context_t context(1);
-    ZmqPublisher video(context, "5557");
-    ZmqPublisher commands(context, "5558");
-    std::vector<std::uint8_t> packet(legacy ? kLegacySize : kCompactSize);
-    std::uint16_t sequence = 0;
-    while (running_) {
-      if (captureRequested_.exchange(false))
-        commands.write(kCapture, sizeof(kCapture) - 1);
-      if (!camera.readFrame() || !running_) continue;
-      const auto& rgb = camera.rgb();
-      if (encode(packet.data(), packet.size(), sequence, rgb.data,
-                 static_cast<std::size_t>(rgb.dataend - rgb.data), rgb.step[0])) {
-        video.write(packet.data(), packet.size());
-        ++sequence;
-      }
-    }
+    ZmqPublisher video(context, cfg.bind, "5557");
+    ZmqPublisher commands(context, cfg.bind, "5558");
+    CameraOutput output(video, commands, cfg.wireSize);
+    CaptureStats stats;
+
+    runCapture(cfg, stats, [this] { return gate_.active(); },
+      [this](std::chrono::milliseconds delay, const char* reason) {
+        std::cerr << "Camera unavailable: " << reason << ", retry in "
+                  << delay.count() << " ms\n";
+        gate_.wait(delay);
+      },
+      [&](const Camera& camera, std::uint64_t number) {
+        const auto requested = captureRequestedNs_.exchange(0);
+        if (gate_.active()) output.send(camera, number, requested);
+      });
+
+    std::clog << "Camera attempts=" << stats.attempts << " failures=" << stats.failures
+              << " recoveries=" << stats.recoveries << " waits=" << stats.waiting
+              << " invalid=" << stats.invalid << " driver_gaps=" << stats.driverGaps
+              << " frames=" << stats.frames << " yuyv=" << stats.yuyvFrames
+              << " encode_failures=" << output.encodeFailures << " pub_accepted=" << output.accepted
+              << " pub_failures=" << output.sendFailures << " capture_accepted=" << output.captures
+              << " capture_failures=" << output.commandFailures << " expired=" << output.expired << '\n';
   } catch (const std::exception& error) {
     std::cerr << "Camera disabled: " << error.what() << '\n';
   }
-  running_ = false;
+  gate_.stop();
 }

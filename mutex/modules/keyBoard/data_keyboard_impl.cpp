@@ -5,12 +5,14 @@
 
 #include <array>
 #include <iostream>
+#include <optional>
 #include <utility>
 
 namespace {
 using keypad::Action;
 using keypad::Keypad;
 using keypad::Matrix;
+using team12::timing::Stage;
 using Lines = std::array<unsigned, 4>;
 
 // Only release lines that were successfully requested, even on partial setup.
@@ -82,11 +84,20 @@ dataKeyBoardImpl::dataKeyBoardImpl(std::string path)
 
 dataKeyBoardImpl::~dataKeyBoardImpl() { stop(); }
 
+// Called with mutex_ held. Invalid scan notifications have no event ID.
+void dataKeyBoardImpl::clearInputs() {
+  if (timing_) {
+    for (const auto& input : keys_)
+      if (input.id) timing_->mark(Stage::Discard, input.id);
+  }
+  keys_.clear();
+}
+
 void dataKeyBoardImpl::stop() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     interrupted_ = true;
-    keys_.clear();
+    clearInputs();
     running_ = false;
   }
   ready_.notify_all();
@@ -100,7 +111,12 @@ void dataKeyBoardImpl::stop() {
 
 void dataKeyBoardImpl::onInit() {
   if (chip_) return;
-  chip_ = gpiod_chip_open_by_name("gpiochip0");
+  const auto chipName = team12::runtime::gpioChipName();
+  if (chipName.empty()) {
+    std::cerr << "Invalid TEAM12_GPIO_CHIP. Expected gpiochipN or /dev/gpiochipN.\n";
+    return;
+  }
+  chip_ = gpiod_chip_open_by_name(chipName.c_str());
   if (!chip_) {
     std::cerr << "Keyboard GPIO unavailable. Scanner not started.\n";
     return;
@@ -116,7 +132,7 @@ void dataKeyBoardImpl::beginExclusive() {
   std::lock_guard<std::mutex> lock(mutex_);
   exclusive_ = true;
   interrupted_ = touching_ || !keys_.empty();
-  keys_.clear();
+  clearInputs();
 }
 
 bool dataKeyBoardImpl::endExclusive() {
@@ -135,10 +151,11 @@ bool dataKeyBoardImpl::authorizationCurrent() {
          Keypad::Clock::now() - released_ <= std::chrono::milliseconds(100);
 }
 
-void dataKeyBoardImpl::notify(int type, void* param) {
+void dataKeyBoardImpl::notify(int type, void* param, team12::timing::EventId id) {
   lcy::mutex_event_with_param event;
   event.event_type = type;
   event.param = param;
+  event.eventId = id;
   eventLoop(event);  // Synchronous, including the warning acknowledgement.
 }
 
@@ -205,15 +222,25 @@ void dataKeyBoardImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
 
 void dataKeyBoardImpl::scan() {
   using namespace std::chrono_literals;
+  std::optional<Keypad::Clock::time_point> idleSince;
+  team12::timing::EventId sequence = 0;
   while (running_) {
     const auto started = Keypad::Clock::now();
     int row = Matrix::idle, column = Matrix::idle;
     const bool valid = scanAxis(chip_, Matrix::rows, Matrix::columns, row) &&
                        scanAxis(chip_, Matrix::columns, Matrix::rows, column);
+    const auto sampled = timing_ ? Keypad::Clock::now() : Keypad::Clock::time_point{};
+    if (timing_)
+      timing_->record(valid ? Stage::Scan : Stage::ScanError, 0, started, sampled);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!running_) return;
       touching_ = !valid || row != Matrix::idle || column != Matrix::idle;
+      if (timing_) {
+        // First observed fully idle scan, not the unobserved physical release.
+        if (touching_ || exclusive_) idleSince.reset();
+        else if (!idleSince) idleSince = sampled;
+      }
       if (exclusive_) {
         if (touching_) interrupted_ = true;
       } else {
@@ -223,12 +250,21 @@ void dataKeyBoardImpl::scan() {
                       ? matrix_.sample(row, column) : Matrix::invalid;
         if (key != Matrix::idle) {
           if (key == Matrix::invalid || keys_.size() >= 8) {
+            if (timing_ && valid)
+              timing_->mark(keys_.size() >= 8 ? Stage::Overflow : Stage::ScanError, 0);
             ++faults_;
-            keys_.clear();
+            clearInputs();
             matrix_.requireRelease();
             key = Matrix::invalid;
           }
-          keys_.push_back({key, Keypad::Clock::now()});
+          const auto released = Keypad::Clock::now();
+          const auto id = timing_ && key != Matrix::invalid ? ++sequence : 0u;
+          keys_.push_back({key, released, id});
+          if (id) {
+            timing_->record(Stage::Debounce, id, idleSince.value_or(released),
+                            released, keys_.size());
+            idleSince.reset();
+          }
           ready_.notify_one();
         }
       }
@@ -246,7 +282,7 @@ void dataKeyBoardImpl::dispatch() {
     if (!running_) return;
     const auto now = Keypad::Clock::now();
     if (pad_.expire(now)) {
-      keys_.clear();
+      clearInputs();
       matrix_.requireRelease();
       lock.unlock();
       playVideo("3.wav");
@@ -255,11 +291,14 @@ void dataKeyBoardImpl::dispatch() {
     if (keys_.empty()) continue;
     auto input = keys_.front();
     keys_.pop_front();
+    if (timing_ && input.id)
+      timing_->record(Stage::Queue, input.id, input.released, now, keys_.size());
     released_ = input.released;
     dispatchFaults_ = faults_;
     if (input.key == Matrix::invalid || now - input.released > 100ms) {
+      if (timing_ && input.id) timing_->mark(Stage::Discard, input.id);
       pad_.reset();
-      keys_.clear();
+      clearInputs();
       matrix_.requireRelease();
       lock.unlock();
       std::cerr << "Keyboard scan invalid or delayed. Input cancelled.\n";
@@ -268,6 +307,9 @@ void dataKeyBoardImpl::dispatch() {
     }
     lock.unlock();
     // This thread owns both the payload and the synchronous callback chain.
-    notify(KEY_PRESS_EVENT, &input.key);
+    const auto start = timing_ ? Keypad::Clock::now() : Keypad::Clock::time_point{};
+    notify(KEY_PRESS_EVENT, &input.key, input.id);
+    if (timing_)
+      timing_->record(Stage::Callback, input.id, start, Keypad::Clock::now());
   }
 }

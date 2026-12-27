@@ -21,6 +21,7 @@ bool checkFrames() {
     for (auto sequence : {65535, 0, 1}) {
       if (!encode(packet.data(), n, sequence, pixels.data(), pixels.size()) ||
           !decode(packet.data(), n, view) || view.sequence != sequence ||
+          view.timed() || view.frameNumber || view.capturedNs ||
           std::memcmp(view.rgb, pixels.data(), kPixels)) return false;
       if (n == kLegacySize &&
           !std::all_of(packet.begin() + kCompactSize, packet.end(),
@@ -50,6 +51,39 @@ bool checkFrames() {
          !isCapture("start_capture!", 14) && !isCapture("start_capturz", 13);
 }
 
+bool checkTimed() {
+  static_assert(kTimedSize == 921622);
+  constexpr std::uint64_t number = 0x0123456789abffffULL;
+  constexpr std::uint64_t stamp = 0xfedcba9876543210ULL;
+  const std::uint8_t trailer[] = {
+      'T', '1', '2', 1, 0xff, 0xff, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01,
+      0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe};
+  Bytes pixels(kPixels, 42), packet(kTimedSize);
+  FrameView view;
+  if (encode(packet.data(), kTimedSize, 0, pixels.data(), kPixels) ||
+      encodeTimed(packet.data(), kCompactSize, number, stamp, pixels.data(), kPixels) ||
+      encodeTimed(packet.data(), kTimedSize, number, 0, pixels.data(), kPixels) ||
+      encodeTimed(packet.data(), kTimedSize, number, stamp, pixels.data(), kPixels - 1) ||
+      !encodeTimed(packet.data(), kTimedSize, number, stamp, pixels.data(), kPixels) ||
+      std::memcmp(packet.data() + kCompactSize, trailer, sizeof(trailer)) ||
+      !decode(packet.data(), kTimedSize, view) || !view.timed() ||
+      view.sequence != 65535 || view.frameNumber != number || view.capturedNs != stamp ||
+      std::memcmp(view.rgb, pixels.data(), kPixels)) return false;
+
+  for (auto offset : {std::size_t{0}, kCompactSize, kCompactSize + 3, kCompactSize + 4}) {
+    packet[offset] ^= 1;
+    if (decode(packet.data(), kTimedSize, view) || view.rgb || view.timed()) return false;
+    packet[offset] ^= 1;
+  }
+  std::fill(packet.end() - 8, packet.end(), 0);
+  if (decode(packet.data(), kTimedSize, view) ||
+      decode(packet.data(), kTimedSize - 1, view)) return false;
+  return encodeTimed(packet.data(), kTimedSize, number + 1, stamp, pixels.data(), kPixels) &&
+         decode(packet.data(), kTimedSize, view) && view.sequence == 0 &&
+         view.frameNumber == number + 1 && decode(packet.data(), kCompactSize, view) &&
+         !view.timed() && !view.frameNumber;
+}
+
 // Informational only. Reproduce the former per-channel push_back and full
 // packet clear, with warmed-up storage and the same input for both builders.
 template <class Build>
@@ -71,7 +105,7 @@ double medianMicros(Build build, Bytes& output) {
 }  // namespace
 
 int main() {
-  if (!checkFrames()) return 1;
+  if (!checkFrames() || !checkTimed()) return 1;
   Bytes rgb(kPixels, 123), oldPacket(kLegacySize), compact(kCompactSize);
   std::string staging;
   const double oldTime = medianMicros([&](std::uint16_t seq) {

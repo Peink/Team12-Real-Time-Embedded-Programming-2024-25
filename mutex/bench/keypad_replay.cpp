@@ -2,6 +2,10 @@
 // Time, not scanner iteration count, determines which switches are closed.
 #include "data_echo_impl.hpp"
 #include "data_keyboard_impl.hpp"
+#include "replay_scheduler.hpp"
+#ifdef TEAM12_WITH_TIMING
+#include "runtime_trace.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -27,6 +31,7 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 gpiod_chip chip;
+team12::bench::ReplaySchedule schedule;
 std::array<gpiod_line, 32> lines{};
 struct Observation { int key; long long us; };
 std::vector<Observation> responses;
@@ -64,11 +69,6 @@ double cpuSeconds() {
   return ts.tv_sec + ts.tv_nsec / 1e9;
 #endif
 }
-double percentile(std::vector<long long> values, int p) {
-  if (values.empty()) return -1;
-  std::sort(values.begin(), values.end());
-  return values[static_cast<std::size_t>(std::ceil(p * values.size() / 100.)) - 1] / 1000.;
-}
 }  // namespace
 
 extern "C" {
@@ -81,6 +81,7 @@ int gpiod_line_request_output(gpiod_line*, const char*, int) { return 0; }
 int gpiod_line_request_input(gpiod_line*, const char*) { return 0; }
 int gpiod_line_request_both_edges_events(gpiod_line*, const char*) { return 0; }
 int gpiod_line_request_rising_edge_events(gpiod_line* line, const char*) {
+  if (line->pin == 24) schedule.applyOnce();
   if (trace && line->pin == 24) {
     const auto t = nowUs();
     if (t >= 0 && t < release(count)) scans.push_back(t);
@@ -116,12 +117,18 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: replay CSV [samples] [period_ms] [trace=1] [settle_ms]\n";
     return 2;
   }
-  if (argc > 2) count = std::stoi(argv[2]);
-  const int ms = argc > 3 ? std::stoi(argv[3]) : 200;
-  if (argc > 4) trace = std::stoi(argv[4]) != 0;
-  const int settle = argc > 5 ? std::stoi(argv[5]) : 300;
-  if (count < 1 || count > 100000 || ms < 150 || ms > 2000 ||
-      settle < 200 || settle > 600000) return 2;
+  auto argument = [&](int pos, int fallback, int high) {
+    if (argc <= pos) return fallback;
+    auto value = team12::bench::nonnegative(argv[pos]);
+    return value && *value <= high ? static_cast<int>(*value) : -1;
+  };
+  count = argument(2, 25, 100000);
+  const int ms = argument(3, 200, 2000);
+  const int tracing = argument(4, 1, 1);
+  const int settle = argument(5, 300, 600000);
+  if (count < 1 || ms < 150 || tracing < 0 || settle < 200 || !schedule.configure())
+    return 2;
+  trace = tracing != 0;
   period = ms * 1000;
   std::ofstream csv(argv[1]);
   if (!csv) return 2;
@@ -143,12 +150,31 @@ int main(int argc, char** argv) {
   std::vector<std::shared_ptr<lcy::mutexNode>> nodes;
   auto echo = std::make_shared<dataEchoImpl>();
   auto keyboard = std::make_shared<dataKeyBoardImpl>("");
+#ifdef TEAM12_WITH_TIMING
+  auto recorder = team12::timing::Recorder::fromEnvironment();
+  keyboard->setTimingRecorder(recorder.get());
+  echo->setTimingRecorder(recorder.get());
+#endif
   nodes = {keyboard, std::make_shared<Observer>(), echo};
   keyboard->setNodeCallbackInterfaceList(&nodes);
   origin = Clock::now() + std::chrono::milliseconds(settle);
   echo->onInit();
   keyboard->onInit();
   std::this_thread::sleep_until(origin);
+  if (!schedule.ok.load()) {
+    std::cerr << "Scanner not ready or requested scheduling unavailable. Discard run.\n";
+#ifdef TEAM12_HAS_STOP
+    keyboard->stop();
+    echo->stop();
+#endif
+    keyboard.reset();
+    nodes.clear();
+    echo.reset();
+#ifdef _WIN32
+    timeEndPeriod(1);
+#endif
+    return 3;
+  }
   const auto start = Clock::now();
   const auto cpu = cpuSeconds();
   std::this_thread::sleep_until(origin + std::chrono::microseconds(release(count)));
@@ -159,6 +185,9 @@ int main(int argc, char** argv) {
 #ifdef TEAM12_HAS_STOP
   keyboard->stop();
   echo->stop();
+#endif
+#ifdef TEAM12_WITH_TIMING
+  if (recorder && !recorder->writeCsv()) return 2;
 #endif
   keyboard.reset();
   nodes.clear();
@@ -196,16 +225,21 @@ int main(int argc, char** argv) {
   for (std::size_t i = 0; i < simulatedWaits.size(); ++i)
     csv << "mock_wait," << i << ",,," << simulatedWaits[i] << ",\n";
   csv.close();
+  using team12::bench::Distribution;
+  const Distribution keys(std::move(latency)), scansMs(std::move(gaps));
   std::cout << std::fixed << std::setprecision(3) << "REPLAY file=" << argv[1]
             << " inputs=" << count << " period_ms=" << ms << " missed=" << missed
             << " unexpected=" << unexpected << " late=" << late
-            << " p50_ms=" << percentile(latency, 50)
-            << " p95_ms=" << percentile(latency, 95)
-            << " p99_ms=" << percentile(latency, 99)
-            << " max_ms=" << percentile(latency, 100)
-            << " scan_p99_ms=" << percentile(gaps, 99)
-            << " scan_max_ms=" << percentile(gaps, 100)
-            << " mock_wait_p99_ms=" << percentile(simulatedWaits, 99)
+            << " policy=" << schedule.name << " scanner_cpu=" << schedule.cpu
+            << " origin_us=" << std::chrono::duration_cast<std::chrono::microseconds>(
+                   origin.time_since_epoch()).count()
+            << " deadline_miss_pct=" << 100. * (missed + late) / count
+            << " mean_ms=" << keys.meanMs() << " p50_ms=" << keys.ms(50)
+            << " p95_ms=" << keys.ms(95) << " p99_ms=" << keys.ms(99)
+            << " p999_ms=" << keys.ms(99.9) << " max_ms=" << keys.ms(100)
+            << " scan_p99_ms=" << scansMs.ms(99)
+            << " scan_max_ms=" << scansMs.ms(100)
+            << " mock_wait_p99_ms=" << Distribution(std::move(simulatedWaits)).ms(99)
             << " gaps_over_25ms=" << stalls << " process_cpu_pct=" << utilization << '\n';
-  return !csv || unexpected || latency.empty() ? 1 : 0;
+  return !csv || unexpected || keys.sorted.empty() ? 1 : 0;
 }

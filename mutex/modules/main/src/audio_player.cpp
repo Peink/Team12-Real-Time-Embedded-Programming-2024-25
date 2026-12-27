@@ -48,7 +48,7 @@ void AudioPlayer::run() {
 }
 
 void AudioPlayer::play(const std::string& file) {
-  std::string path = HOME_PREFIX "audio/" + file;
+  std::string path = team12::runtime::dataPath("audio/") + file;
   char player[] = "/usr/bin/aplay";
   char* argv[] = {player, path.data(), nullptr};
   pid_t pid;

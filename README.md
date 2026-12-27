@@ -190,6 +190,20 @@ to the device address before a bench test. Video uses port 5557 and capture
 requests use 5558. Use Qt 5.15. Test the viewer without an external camera
 using `QT_QPA_PLATFORM=offscreen aiView/build/aiView --self-test`.
 
+### Board profiling and migration
+
+Rebuild the executable, all five libraries and viewers together. The event
+layout now carries an optional trace ID. See [the measurement guide](mutex/bench/README.md#board-instrumentation)
+for the v3.0.0 comparison, software replay, isolated board checks and analysis.
+
+The publisher and both viewers default to loopback. To use a remote aiView
+on an isolated test LAN, explicitly set `TEAM12_VIDEO_BIND` to the publisher's
+local unicast IPv4 address and `TEAM12_VIDEO_HOST` to that address in aiView.
+Do not expose the unauthenticated video stream to an untrusted network.
+Keep loopback binding for same-host OpenCV. The local test format
+`TEAM12_VIDEO_FORMAT=timed` adds a dequeue timestamp and 64-bit frame number.
+Keep the default compact format or select legacy for existing consumers.
+
 ### Runtime changes and measurements
 
 The scanner checks both keypad axes on a nominal 12 ms cadence. The
@@ -209,9 +223,13 @@ and unsolicited responses require inspection before restarting the session.
 
 The camera defaults to a single 640 x 480 RGB image and a 2-byte sequence
 number. Set `TEAM12_VIDEO_FORMAT=legacy` to include the former padding for
-older receivers. The updated viewer accepts both lengths. Override the
-capture path with `TEAM12_CAMERA_DEVICE`. Camera failures disable video
-independently of keyboard startup. Rebuild all libraries and the viewer.
+older receivers. The updated viewer accepts all three lengths. Set
+`TEAM12_CAMERA_DEVICE` to the V4L2 path. `TEAM12_CAMERA_FORMAT=auto`
+tries single-plane 640x480 MJPEG then YUYV. Select `mjpeg` or `yuyv` to
+require one format. A missing camera or two seconds without usable frames
+triggers interruptible retries with a 250 ms to 4 s backoff.
+Capture requests older than one second expire. PUB counters describe local
+sends only. Verify delivery and saved images separately. Rebuild all libraries and the viewer.
 
 See [the C++17 benchmark protocol](mutex/bench/README.md) for replay options,
 per-event data, serial measurements and the limits of hardware-free tests.
@@ -226,8 +244,11 @@ has a control connection to the lock. No identity data or weights are bundled.
 
 Use a test rig with the correct GPIO wiring, camera at `/dev/video0` and
 fingerprint reader at `/dev/ttyUSB0`. Check the paths for `audio/`,
-`password.txt` and `fingerNum.txt` under `HOME_PREFIX` in
-`mutex/include/mutex_node.hpp`. Provision the device separately. Installation
+`password.txt` and `fingerNum.txt` under `TEAM12_DATA_DIR`
+(default `HOME_PREFIX` in `mutex/include/runtime_paths.hpp`). Check
+`TEAM12_GPIO_CHIP` (default `gpiochip0`) against the actual GPIO lines
+and `TEAM12_FINGER_DEVICE` (default `/dev/ttyUSB0`) against the actual reader.
+Provision the device separately. Installation
 does not copy credentials or initialize the fingerprint sensor.
 Only on a prepared bench, `make -C mutex run` starts the local build.
 The portable tests and Linux build do not certify the system for access control.
@@ -258,7 +279,7 @@ interrupts it, the request is cancelled. The code checks GPIO write results
 and cannot tell whether a disconnected buzzer actually sounded.
 
 The repository's empty `password.txt` is a placeholder. Provision a regular,
-non-symlink file at `HOME_PREFIX/password.txt` **outside the checkout** on the
+non-symlink file at `$TEAM12_DATA_DIR/password.txt` **outside the checkout** on the
 test device before startup. Use exactly six ASCII digits, with at most one
 LF or CRLF ending. Do not commit real credentials. Keep the directory private
 and writable by the process, and the PIN file readable only by its owner.
@@ -302,4 +323,4 @@ sync and a single writer. Build all modules together before bench testing.
 💼 Instagram: [uogrtep.t12.2025](https://www.instagram.com/uogrtep.t12.2025/) 
 
 
-🌟 **Thank you for your interest!**  
+🌟 **Thank you for your interest!**

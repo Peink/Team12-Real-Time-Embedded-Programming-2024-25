@@ -14,8 +14,14 @@ void mutexLoader::stop() {
   if (node_objs_.empty()) return;
   // Stop all event sources while every callback target still exists.
   for (auto index : {1, 2, 0, 3}) node_objs_[index]->stop();
-  for (auto& node : node_objs_) node->setNodeCallbackInterfaceList(nullptr);
+  for (auto& node : node_objs_) {
+    node->setNodeCallbackInterfaceList(nullptr);
+    node->setTimingRecorder(nullptr);
+  }
   node_objs_.clear();
+  if (timing_ && !timing_->writeCsv())
+    std::cerr << "Cannot write timing CSV. Choose a new writable path.\n";
+  timing_.reset();
 }
 
 void mutexLoader::run(mutexNode::AudioSink audio) {
@@ -32,8 +38,10 @@ void mutexLoader::createNode(const mutexNode::AudioSink& audio) {
 
   // The keyboard consumes key feedback before Echo handles the same event.
   // Bind the entire list before workers can broadcast, including nested events.
+  timing_ = team12::timing::Recorder::fromEnvironment();
   node_objs_ = {finger, keyboard, echo, camera};
   for (const auto& node : node_objs_) {
+    node->setTimingRecorder(timing_.get());
     node->setAudioSink(audio);
     node->setNodeCallbackInterfaceList(&node_objs_);
   }

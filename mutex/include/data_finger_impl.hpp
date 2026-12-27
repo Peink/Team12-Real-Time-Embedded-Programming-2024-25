@@ -12,8 +12,8 @@ class dataFingerImpl final : public lcy::mutexNode {
  public:
   enum class State { New, Starting, Ready, Busy, Offline, Stopped };
 
-  explicit dataFingerImpl(std::string device = "/dev/ttyUSB0",
-                          std::string counter = HOME_PREFIX "fingerNum.txt",
+  explicit dataFingerImpl(std::string device = team12::runtime::fingerDevice(),
+                          std::string counter = team12::runtime::dataPath("fingerNum.txt"),
                           std::chrono::milliseconds timeout = std::chrono::seconds(2));
   ~dataFingerImpl() override;
 

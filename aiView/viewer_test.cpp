@@ -50,7 +50,10 @@ bool exercise() {
   std::vector<std::uint8_t> packet(kLegacySize, 0);
   std::uint16_t seq = 0;
   const auto send = [&](std::size_t size) {
-    encode(packet.data(), size, seq++, pixels.data(), pixels.size());
+    if (size == kTimedSize)
+      encodeTimed(packet.data(), size, seq++, monotonicNs(), pixels.data(), pixels.size());
+    else
+      encode(packet.data(), size, seq++, pixels.data(), pixels.size());
     video.send(zmq::buffer(packet.data(), size), zmq::send_flags::none);
   };
   const auto displayed = [&](QColor color) {
@@ -62,6 +65,10 @@ bool exercise() {
   if (!until([&] { send(kLegacySize); }, [&] { return displayed(Qt::red); }))
     return false;
   pixels[0] = 0;
+  pixels[1] = 255;
+  if (!until([&] { send(kTimedSize); }, [&] { return displayed(Qt::green); }))
+    return false;
+  pixels[1] = 0;
   pixels[2] = 255;
   if (!until([&] { send(kCompactSize); }, [&] { return displayed(Qt::blue); }))
     return false;
@@ -102,6 +109,6 @@ int viewerTest() {
     std::cerr << "Viewer loopback failed\n";
     return 1;
   }
-  std::cout << "Legacy and compact RGB, manual and triggered capture, clean exit passed\n";
+  std::cout << "Legacy, timed and compact RGB, manual and triggered capture, clean exit passed\n";
   return 0;
 }

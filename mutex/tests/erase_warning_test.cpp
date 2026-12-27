@@ -84,7 +84,9 @@ void checkFeedback() {
     *fault = false;
   }
 
+  team12::timing::Recorder trace("", 256);
   dataEchoImpl node;
+  node.setTimingRecorder(&trace);
   node.onInit();
   lcy::mutex_event_with_param key;
   key.event_type = KEY_PRESS_EVENT;
@@ -96,7 +98,10 @@ void checkFeedback() {
   // Ordinary presses return before the pulse ends. A warning supersedes
   // the whole burst and still has to finish three distinct pulses.
   key.keyFeedbackHandled = false;
-  for (int i = 0; i < 50; ++i) node.hasEventCallback(key);
+  for (unsigned i = 1; i <= 50; ++i) {
+    key.eventId = i;
+    node.hasEventCallback(key);
+  }
   waitForLow();
   {
     std::unique_lock<std::mutex> lock(logMutex);
@@ -106,6 +111,7 @@ void checkFeedback() {
             "A burst queued multiple pulses");
   }
   expectLevels({0, 1});
+  key.eventId = 51;
   node.hasEventCallback(key);
   waitForLow();
   require(warn(node), "Warning could not preempt ordinary feedback");
@@ -115,6 +121,7 @@ void checkFeedback() {
   waitForLow();
   node.buzzerStart();
   require(!warning.get() && !warn(node), "Alarm did not revoke warning");
+  key.eventId = 52;
   node.hasEventCallback(key);
   node.buzzerEnd();
   expectLevels({0, 0, 1});
@@ -138,6 +145,24 @@ void checkFeedback() {
   node.stop();
   require(owned == 0 && !warn(node), "Stop leaked GPIO or allowed feedback");
   expectLevels({1});  // Fault shutdown attempts to silence the buzzer.
+
+  using team12::timing::Stage;
+  unsigned queued = 0, merged = 0, suppressed = 0, errors = 0, on = 0, off = 0;
+  for (std::size_t i = 0; i < trace.size(); ++i) {
+    const auto& row = trace.at(i);
+    require(row.endUs >= row.startUs, "Nonmonotonic feedback trace");
+    if (row.stage == Stage::FeedbackQueued) ++queued;
+    if (row.stage == Stage::FeedbackMerged) ++merged;
+    if (row.stage == Stage::FeedbackSuppressed) ++suppressed;
+    if (row.stage == Stage::BuzzerError) ++errors;
+    if (row.event && (row.stage == Stage::BuzzerOn || row.stage == Stage::BuzzerOff)) {
+      require(row.event == 1 || row.event == 51, "Merged key produced a GPIO write");
+      if (row.stage == Stage::BuzzerOn) ++on;
+      else ++off;
+    }
+  }
+  require(!trace.dropped() && queued == 2 && merged == 49 && suppressed == 2 &&
+          errors == 1 && on == 2 && off == 2, "Incorrect feedback trace");
 
   node.onInit();
   auto stopping = std::async(std::launch::async, [&] { return warn(node); });

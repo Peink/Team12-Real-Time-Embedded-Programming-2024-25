@@ -11,7 +11,8 @@
 #include <utility>
 #include <vector>
 
-#define HOME_PREFIX "/home/team12/embedded-project-door-lock/"
+#include "runtime_paths.hpp"
+#include "runtime_trace.hpp"
 
 typedef struct {
   unsigned int line_num;
@@ -42,6 +43,7 @@ class mutex_event_with_param {
   int event_type;
   void* param;
   bool keyFeedbackHandled = false;
+  team12::timing::EventId eventId = 0;
 };
 
 class mutexNode {
@@ -71,8 +73,12 @@ class mutexNode {
 
   using AudioSink = std::function<void(const char*)>;
   // Installed by the loader before any producer starts.
+  void setTimingRecorder(team12::timing::Recorder* recorder) { timing_ = recorder; }
   void setAudioSink(AudioSink sink) { audio_ = std::move(sink); }
   void playVideo(const char* file) const { if (audio_) audio_(file); }
+
+ protected:
+  team12::timing::Recorder* timing_ = nullptr;
 
  private:
   AudioSink audio_;

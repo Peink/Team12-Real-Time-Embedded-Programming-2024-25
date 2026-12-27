@@ -10,6 +10,7 @@
 #include "echo_proximity.hpp"
 
 namespace {
+using team12::timing::Stage;
 using namespace std::chrono;
 using namespace std::chrono_literals;
 
@@ -70,7 +71,12 @@ void dataEchoImpl::shutdown() {
 void dataEchoImpl::onInit() {
   std::lock_guard<std::mutex> lock(lifecycle_);
   if (chip_) return;
-  chip_ = gpiod_chip_open_by_name(CHIP_NAME);
+  const auto chipName = team12::runtime::gpioChipName();
+  if (chipName.empty()) {
+    std::cerr << "Invalid TEAM12_GPIO_CHIP. Expected gpiochipN or /dev/gpiochipN.\n";
+    return;
+  }
+  chip_ = gpiod_chip_open_by_name(chipName.c_str());
   if (!chip_) {
     perror("Open GPIO chip");
     return;
@@ -110,9 +116,22 @@ void dataEchoImpl::onInit() {
 void dataEchoImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
   if (event.event_type == ERASE_WARNING_EVENT && event.param) {
     *static_cast<bool*>(event.param) = warn();
-  } else if (event.event_type == KEY_PRESS_EVENT && !event.keyFeedbackHandled) {
+  } else if (event.event_type == KEY_PRESS_EVENT) {
+    if (event.keyFeedbackHandled) {
+      if (timing_) timing_->mark(Stage::FeedbackSuppressed, event.eventId);
+      return;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!running_ || alarm_ || fault_ || warning_ || feedback_) return;
+    if (!running_ || alarm_ || fault_ || warning_) {
+      if (timing_) timing_->mark(Stage::FeedbackSuppressed, event.eventId);
+      return;
+    }
+    if (feedback_) {
+      if (timing_) timing_->mark(Stage::FeedbackMerged, event.eventId);
+      return;
+    }
+    feedbackId_ = event.eventId;
+    if (timing_) timing_->mark(Stage::FeedbackQueued, feedbackId_);
     feedback_ = true;  // One pending or active pulse, never a queue of old keys.
     wake_.notify_all();
   }
@@ -129,8 +148,15 @@ bool dataEchoImpl::warn() {
 }
 
 // All buzzer writes occur under mutex_. An alarm interrupts either pattern.
-bool dataEchoImpl::drive(int level) {
-  if (gpiod_line_set_value(buzzer_, level) < 0) {
+bool dataEchoImpl::drive(int level, team12::timing::EventId id) {
+  const auto before = timing_ ? steady_clock::now() : steady_clock::time_point{};
+  const int status = gpiod_line_set_value(buzzer_, level);
+  if (timing_) {
+    // GPIO call interval, not a measurement of the acoustic response.
+    const auto stage = level == 0 ? Stage::BuzzerOn : Stage::BuzzerOff;
+    timing_->record(status < 0 ? Stage::BuzzerError : stage, id, before, steady_clock::now());
+  }
+  if (status < 0) {
     fault_ = true;
     return false;
   }
@@ -154,9 +180,10 @@ void dataEchoImpl::feedbackLoop() {
       warning_->set_value(success);
       warning_.reset();
     } else {
-      if (drive(0))
+      const auto id = feedbackId_;
+      if (drive(0, id))
         wake_.wait_for(lock, 500ms, [&] { return !running_ || !feedback_; });
-      if (!alarm_ && !drive(1)) drive(1);  // Best effort after a failed write.
+      if (!alarm_ && !drive(1, id)) drive(1, id);  // Best effort after a failed write.
       feedback_ = false;
     }
   }

@@ -2,7 +2,7 @@ name: C++ build and tests
 
 on:
   push:
-    branches: [main, 'fix/**', 'feat/opencv-face-detection']
+    branches: [main, 'fix/**', 'feat/opencv-face-detection', 'feat/opencv-live-verification', 'test/pi-integration']
   pull_request:
     branches: [main]
 
@@ -72,15 +72,28 @@ jobs:
           persist-credentials: false
           path: .baseline
           sparse-checkout: mutex
+      - name: Check out the released v3.0.0 source
+        uses: actions/checkout@v5
+        with:
+          ref: d1968bdf3b1a852ad176dd473cd1603000e83958
+          persist-credentials: false
+          path: .v3
+          sparse-checkout: mutex
       - name: Replay independent key schedules with no echo on both revisions
         run: |
-          cmake -S mutex -B mutex/build/arm -DTEAM12_BASELINE="$GITHUB_WORKSPACE/.baseline/mutex"
-          cmake --build mutex/build/arm --target replay_before replay_after -j2
+          cmake -S mutex -B mutex/build/arm -DTEAM12_BASELINE="$GITHUB_WORKSPACE/.baseline/mutex" \
+            -DTEAM12_V3="$GITHUB_WORKSPACE/.v3/mutex"
+          cmake --build mutex/build/arm --target replay_before replay_v3 replay_after -j2
           mkdir -p measurements
+          bench=mutex/build/arm/bench
+          TEAM12_TIMING_CSV=measurements/timing.csv "$bench/replay_after" measurements/instrumented.csv 25 200
+          mutex/build/arm/team12_trace_report measurements/timing.csv > measurements/stages.csv
+          cat measurements/stages.csv
+          TEAM12_REPLAY_CPU=first "$bench/replay_after" measurements/affinity.csv 25 200
           for round in 1 2 3 4 5; do
-            order="before after"
-            if (( round % 2 == 0 )); then order="after before"; fi
-            mutex/build/arm/bench/replay_before "measurements/no_trace_${round}.csv" 25 200 0
+            order="v3 after"
+            if (( round % 2 == 0 )); then order="after v3"; fi
+            "$bench/replay_v3" "measurements/no_trace_${round}.csv" 25 200 0
             for version in $order; do
               mutex/build/arm/bench/replay_"$version" "measurements/${version}_${round}.csv" 25 200
             done

@@ -15,7 +15,8 @@ struct gpiod_chip;
 
 class dataKeyBoardImpl : public lcy::mutexNode {
  public:
-  explicit dataKeyBoardImpl(std::string path = HOME_PREFIX "password.txt");
+  explicit dataKeyBoardImpl(
+      std::string path = team12::runtime::dataPath("password.txt"));
   ~dataKeyBoardImpl();
 
   void onInit() override;
@@ -28,7 +29,8 @@ class dataKeyBoardImpl : public lcy::mutexNode {
   void beginExclusive();
   bool endExclusive();
   bool authorizationCurrent();
-  void notify(int type, void* param = nullptr);
+  void clearInputs();
+  void notify(int type, void* param = nullptr, team12::timing::EventId id = 0);
 
   keypad::PinFile file_;
   keypad::Keypad pad_;
@@ -38,6 +40,7 @@ class dataKeyBoardImpl : public lcy::mutexNode {
   struct Input {
     int key;
     keypad::Keypad::Clock::time_point released;
+    team12::timing::EventId id;
   };
   std::mutex mutex_;
   std::condition_variable ready_;
