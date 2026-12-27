@@ -48,6 +48,8 @@ if(BUILD_TESTING)
     add_executable(statistics_test tests/statistics_test.cpp)
     target_include_directories(statistics_test PRIVATE bench)
     add_test(NAME statistics COMMAND statistics_test)
+    add_executable(team12_replay_report bench/replay_report.cpp)
+    add_test(NAME replay_report COMMAND team12_replay_report --self-test)
     add_executable(team12_trace_report bench/trace_report.cpp)
     add_test(NAME trace_report COMMAND team12_trace_report --self-test)
 

@@ -20,8 +20,11 @@ class Probe final : public lcy::mutexNode {
       if (other->nodeCallbackInterfaceList != nodeCallbackInterfaceList)
         throw std::runtime_error("Inconsistent callback list at startup");
 
+    if ((name_ == "camera" || name_ == "keyBoard") != (pressure_ != nullptr))
+      throw std::runtime_error("Incorrect pressure wiring");
     started.push_back(name_);
     if (name_ == "keyBoard") {
+      pressure_->observe(team12::InputPressure::Clock::time_point{}, {}, true);
       lcy::mutex_event_with_param event;
       event.event_type = KEY_PRESS_EVENT;
       eventLoop(event);
@@ -29,6 +32,8 @@ class Probe final : public lcy::mutexNode {
   }
 
   void hasEventCallback(lcy::mutex_event_with_param&) override {
+    if (name_ == "camera" && !pressure_->active(team12::InputPressure::Clock::time_point{}))
+      throw std::runtime_error("Camera and keypad must share pressure state");
     delivered.push_back(name_);
   }
 
@@ -48,6 +53,17 @@ std::shared_ptr<lcy::mutexNode> lcy::mutexNodeFactory::createNode(const char* na
 }
 
 int main() {
+  using namespace std::chrono_literals;
+  team12::InputPressure pressure;
+  const auto start = team12::InputPressure::Clock::time_point{};
+  pressure.observe(start, 100ms, false);
+  if (pressure.active(start)) return 1;
+  pressure.observe(start, 101ms, false);
+  if (!pressure.active(start + 999ms) || pressure.active(start + 1s)) return 1;
+  pressure.observe(start + 1s, {}, true);
+  if (!pressure.active(start + 1500ms) || pressure.active(start + 2s)) return 1;
+  pressure.clear();
+  if (pressure.active(start + 1s)) return 1;
   lcy::mutexLoader loader;
   loader.run();
   loader.run();

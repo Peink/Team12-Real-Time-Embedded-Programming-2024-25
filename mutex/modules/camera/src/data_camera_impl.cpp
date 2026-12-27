@@ -43,6 +43,7 @@ void dataCameraImpl::run() {
     ZmqPublisher video(context, cfg.bind, "5557");
     ZmqPublisher commands(context, cfg.bind, "5558");
     CameraOutput output(video, commands, cfg.wireSize);
+    const bool signalPressure = cfg.allowsPressure() && pressure_;
     CaptureStats stats;
 
     runCapture(cfg, stats, [this] { return gate_.active(); },
@@ -53,7 +54,9 @@ void dataCameraImpl::run() {
       },
       [&](const Camera& camera, std::uint64_t number) {
         const auto requested = captureRequestedNs_.exchange(0);
-        if (gate_.active()) output.send(camera, number, requested);
+        if (gate_.active())
+          output.send(camera, number, requested, monotonicNs(),
+                      signalPressure && pressure_->active());
       });
 
     std::clog << "Camera attempts=" << stats.attempts << " failures=" << stats.failures

@@ -203,6 +203,9 @@ Do not expose the unauthenticated video stream to an untrusted network.
 Keep loopback binding for same-host OpenCV. The local test format
 `TEAM12_VIDEO_FORMAT=timed` adds a dequeue timestamp and 64-bit frame number.
 Keep the default compact format or select legacy for existing consumers.
+Timed loopback mode also sends an advisory load signal to the optional
+vision worker after keypad queue overflow or a wait over 100 ms. See the
+[software validation and Pi test plan](mutex/bench/INTEGRATION.md).
 
 ### Runtime changes and measurements
 

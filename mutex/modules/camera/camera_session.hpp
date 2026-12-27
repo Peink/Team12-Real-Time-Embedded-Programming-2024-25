@@ -21,6 +21,9 @@ struct CameraConfig {
   std::string bind = "127.0.0.1";
   Camera::Format mode = Camera::Format::Auto;
   std::size_t wireSize = kCompactSize;
+  bool allowsPressure() const {
+    return wireSize == kTimedSize && bind.rfind("127.", 0) == 0;
+  }
 };
 
 inline CameraConfig cameraConfig(const char* path, const char* mode,
@@ -57,19 +60,21 @@ template <class Sink>
 class CameraOutput {
  public:
   CameraOutput(Sink& video, Sink& commands, std::size_t wireSize)
-      : video_(video), commands_(commands), packet_(wireSize) {}
+      : video_(video), commands_(commands), wireSize_(wireSize),
+        packet_(wireSize == kTimedSize ? kPressureSize : wireSize) {}
 
   void send(const Camera& camera, std::uint64_t number, std::uint64_t requested,
-            std::uint64_t now = monotonicNs()) {
+            std::uint64_t now = monotonicNs(), bool pressure = false) {
     const auto& rgb = camera.rgb();
     if (rgb.empty()) {
       ++encodeFailures;
       return;
     }
     const auto available = static_cast<std::size_t>(rgb.dataend - rgb.data);
-    const bool encoded = packet_.size() == kTimedSize
-        ? encodeTimed(packet_.data(), packet_.size(), number, camera.capturedNs(),
-                      rgb.data, available, rgb.step[0])
+    const auto size = pressure && wireSize_ == kTimedSize ? kPressureSize : wireSize_;
+    const bool encoded = wireSize_ == kTimedSize
+        ? encodeTimed(packet_.data(), size, number, camera.capturedNs(),
+                      rgb.data, available, rgb.step[0], pressure)
         : encode(packet_.data(), packet_.size(), static_cast<std::uint16_t>(number),
                  rgb.data, available, rgb.step[0]);
     if (!encoded) {
@@ -82,7 +87,7 @@ class CameraOutput {
       else if (commands_.write(kCapture, sizeof(kCapture) - 1)) ++captures;
       else ++commandFailures;
     }
-    if (video_.write(packet_.data(), packet_.size())) ++accepted;
+    if (video_.write(packet_.data(), size)) ++accepted;
     else ++sendFailures;
   }
 
@@ -92,6 +97,7 @@ class CameraOutput {
  private:
   Sink& video_;
   Sink& commands_;
+  const std::size_t wireSize_;
   std::vector<std::uint8_t> packet_;
 };
 

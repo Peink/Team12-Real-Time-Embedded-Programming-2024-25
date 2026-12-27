@@ -76,6 +76,19 @@ sequence rollover, stale input and shutdown.
 QT_QPA_PLATFORM=offscreen "$bin/team12_face_view" "$yn" --self-test
 ```
 
+### Input priority in local timed mode
+
+The publisher flags local timed frames for one second after a valid key
+waits more than 100 ms in the dispatch queue or that queue overflows.
+The worker discards pending and in-flight results, pauses inference on
+flagged frames and clears previous votes. The GUI clears old status.
+Newer, unflagged frames can restart processing within the original session
+deadline. This is one-way advice and does not stop video delivery.
+`pressure_frames` counts received fresh hints. A dropped packet may hide a
+hint and multiple hints may refer to one event. Compact and legacy video
+carry no such signal. The two additional metadata bytes in timed v2
+carry a flag and an error check, with no key or participant information.
+
 ## Optional live comparison
 
 Use a consenting participant's local reference on a private display.

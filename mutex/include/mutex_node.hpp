@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "input_pressure.hpp"
 #include "runtime_paths.hpp"
 #include "runtime_trace.hpp"
 
@@ -73,11 +74,13 @@ class mutexNode {
 
   using AudioSink = std::function<void(const char*)>;
   // Installed by the loader before any producer starts.
+  void setInputPressure(team12::InputPressure* state) { pressure_ = state; }
   void setTimingRecorder(team12::timing::Recorder* recorder) { timing_ = recorder; }
   void setAudioSink(AudioSink sink) { audio_ = std::move(sink); }
   void playVideo(const char* file) const { if (audio_) audio_(file); }
 
  protected:
+  team12::InputPressure* pressure_ = nullptr;
   team12::timing::Recorder* timing_ = nullptr;
 
  private:

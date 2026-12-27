@@ -133,6 +133,10 @@ namespace {
 bool configs() {
   auto defaults = cameraConfig(nullptr, nullptr, nullptr, nullptr);
   CHECK(defaults.path == "/dev/video0" && defaults.bind == "127.0.0.1");
+  CHECK(!defaults.allowsPressure());
+  CHECK(cameraConfig("", "", "timed", "127.0.0.1").allowsPressure());
+  CHECK(!cameraConfig("", "", "timed", "192.0.2.7").allowsPressure());
+  CHECK(!cameraConfig("", "", "legacy", "127.0.0.1").allowsPressure());
   CHECK(defaults.mode == Camera::Format::Auto && defaults.wireSize == kCompactSize);
   auto explicitCfg = cameraConfig("mock", "yuyv", "timed", "192.0.2.7");
   CHECK(explicitCfg.path == "mock" && explicitCfg.bind == "192.0.2.7");
@@ -178,6 +182,10 @@ bool publish(const Camera& camera) {
   output.send(camera, 2, 1, 1'000'000'002);
   CHECK(output.expired == 1 && commands.calls == 2);
   CHECK(output.accepted == 2 && video.calls == 3 && video.frame.frameNumber == 2);
+  output.send(camera, 3, 0, 4, true);
+  CHECK(video.frame.pressure && video.frame.frameNumber == 3 && commands.calls == 2);
+  output.send(camera, 4, 0, 5);
+  CHECK(!video.frame.pressure && video.frame.timed() && video.frame.frameNumber == 4);
   return true;
 }
 

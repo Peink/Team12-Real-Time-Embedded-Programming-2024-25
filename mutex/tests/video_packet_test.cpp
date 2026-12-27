@@ -84,6 +84,25 @@ bool checkTimed() {
          !view.timed() && !view.frameNumber;
 }
 
+bool checkPressure() {
+  Bytes pixels(kPixels, 77), packet(kPressureSize);
+  FrameView view;
+  if (encodeTimed(packet.data(), kTimedSize, 4, 9, pixels.data(), kPixels, kStride, true) ||
+      encodeTimed(packet.data(), kPressureSize, 4, 9, pixels.data(), kPixels) ||
+      !encodeTimed(packet.data(), kPressureSize, 4, 9, pixels.data(), kPixels, kStride, true) ||
+      !decode(packet.data(), packet.size(), view) || !view.pressure || !view.timed() ||
+      view.frameNumber != 4 || view.capturedNs != 9 || std::memcmp(view.rgb, pixels.data(), kPixels))
+    return false;
+  if (decode(packet.data(), kTimedSize, view) || view.pressure) return false;
+  for (std::size_t i = kCompactSize; i < packet.size(); ++i) {
+    packet[i] ^= 4;
+    if (decode(packet.data(), packet.size(), view) || view.pressure) return false;
+    packet[i] ^= 4;
+  }
+  return encodeTimed(packet.data(), kTimedSize, 5, 11, pixels.data(), kPixels) &&
+         decode(packet.data(), kTimedSize, view) && !view.pressure;
+}
+
 // Informational only. Reproduce the former per-channel push_back and full
 // packet clear, with warmed-up storage and the same input for both builders.
 template <class Build>
@@ -105,7 +124,7 @@ double medianMicros(Build build, Bytes& output) {
 }  // namespace
 
 int main() {
-  if (!checkFrames() || !checkTimed()) return 1;
+  if (!checkFrames() || !checkTimed() || !checkPressure()) return 1;
   Bytes rgb(kPixels, 123), oldPacket(kLegacySize), compact(kCompactSize);
   std::string staging;
   const double oldTime = medianMicros([&](std::uint16_t seq) {

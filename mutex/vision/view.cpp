@@ -82,6 +82,7 @@ class Pipeline {
       : detector_(detector), session_(session) {}
   void report() const {
     std::cout << "received=" << received_ << " malformed=" << malformed_
+              << " pressure_frames=" << pressureFrames_
               << " slot_overwrites=" << overwritten_
               << " expired_rx=" << expiredRx_ << " expired_worker=" << expiredWorker_
               << " result_overwrites=" << resultOverwrites_
@@ -117,9 +118,10 @@ class Pipeline {
     if (inference_.joinable()) inference_.join();
   }
 
-  std::optional<Result> take() {
+  std::optional<Result> take(bool& clear) {
     std::lock_guard<std::mutex> guard(lock_);
     if (error_) std::rethrow_exception(error_);
+    clear = pressure_.resetDisplay();
     return std::exchange(result_, std::nullopt);
   }
 
@@ -171,8 +173,15 @@ class Pipeline {
       }
       {
         std::lock_guard<std::mutex> guard(lock_);
-        if (latest_) ++overwritten_;
-        latest_ = Sample{stamp, std::move(packet)};
+        if (frame.pressure) {
+          ++pressureFrames_;
+          pressure_.mark(stamp.source);
+          latest_.reset();
+          result_.reset();
+        } else if (pressure_.accepts(stamp.source)) {
+          if (latest_) ++overwritten_;
+          latest_ = Sample{stamp, std::move(packet)};
+        }
       }
       wake_.notify_one();
     }
@@ -187,16 +196,21 @@ class Pipeline {
       // Clean up the claimed reference even if the camera goes silent.
       std::unique_lock<std::mutex> guard(lock_);
       if (stopping_) return;
+      if (pressure_.resetWorker()) {
+        guard.unlock();
+        if (session_) session_->reset();
+        continue;
+      }
       if (!latest_) {
         guard.unlock();
         if (session_) session_->tick(Clock::now());
         guard.lock();
-        wake_.wait_for(guard, 50ms, [&] { return stopping_ || latest_; });
+        wake_.wait_for(guard, 50ms, [&] { return stopping_ || latest_ || pressure_.pending(); });
         continue;
       }
       if (Clock::now() < next) {
         wake_.wait_until(guard, std::min(next, Clock::now() + 50ms),
-                         [&] { return stopping_; });
+                         [&] { return stopping_ || pressure_.pending(); });
         continue;
       }
       auto sample = std::move(*latest_);
@@ -223,6 +237,10 @@ class Pipeline {
       auto faces = boxesFrom(bgr, detected);
       std::optional<Feedback> feedback;
       if (session_ && session_->active()) {
+        {
+          std::lock_guard<std::mutex> check(lock_);
+          if (pressure_.pending()) continue;  // Skip SFace if YuNet was in flight.
+        }
         const auto compareStart = Clock::now();
         feedback = session_->inspect(bgr, detected, sample.stamp);
         if (feedback->quality == Quality::Usable && feedback->collected > 0)
@@ -242,6 +260,7 @@ class Pipeline {
       }
       guard.lock();
       if (stopping_) return;
+      if (pressure_.pending()) continue;  // Never publish pre-pressure work.
       if (result_) ++resultOverwrites_;
       result_ = Result{sample.stamp, frame.sequence, std::move(image),
                        std::move(faces), feedback, elapsed,
@@ -254,7 +273,8 @@ class Pipeline {
   Detector& detector_;
   LiveSession* session_;
   InferenceTimes times_, transfer_, detection_, verification_;
-  std::uint64_t received_ = 0, overwritten_ = 0;
+  PressureFence pressure_;
+  std::uint64_t received_ = 0, overwritten_ = 0, pressureFrames_ = 0;
   std::atomic<std::uint64_t> malformed_{0}, expiredRx_{0};
   std::uint64_t expiredWorker_ = 0, resultOverwrites_ = 0, throttled_ = 0;
   std::mutex lock_;
@@ -282,7 +302,8 @@ class Viewer : public QWidget {
     clearFrame();
   }
 
-  void showResult(std::optional<Result> result) {
+  void showResult(std::optional<Result> result, bool clear) {
+    if (clear) clearFrame();
     const auto now = Clock::now();
     if (deadline_ && now >= *deadline_) status_.setText("Verification expired | Detection only");
     if (!result || now - result->stamp.source >= kExpiry) {
@@ -390,16 +411,27 @@ class Loopback {
     publisher_.bind(kEndpoint);
   }
 
-  bool step(const Viewer& window) {
+  bool step(const Viewer& window, bool cleared) {
     if (Clock::now() - started_ > 15s)
       throw std::runtime_error("Timed out waiting for loopback inference or expiry");
     if (phase_ == 0 && window.displays(65535, Qt::red)) phase_ = 1;
     if (phase_ == 1 && window.displays(0, Qt::blue)) phase_ = 2;
-    if (phase_ == 2 && window.displays(1, Qt::green)) {
-      phase_ = 3;
+    if (phase_ == 2 && window.displays(1, Qt::green)) phase_ = 3;
+    if (phase_ == 3 && cleared && window.waiting()) phase_ = 4;
+    if (phase_ == 4 && window.displays(5, Qt::green)) {
+      phase_ = 5;
       lastSend_ = Clock::now();
     }
-    if (phase_ == 3) {
+    if (phase_ == 3 || phase_ == 4) {
+      const bool pressure = phase_ == 3;
+      const auto n = pressure ? kPressureSize : kTimedSize;
+      if (!encodeTimed(packet_.data(), n, pressure ? 4 : 5, monotonicNs(),
+                       rgb_.data(), rgb_.size(), kStride, pressure))
+        throw std::runtime_error("Cannot encode pressure or recovery frame");
+      publisher_.send(zmq::buffer(packet_.data(), n), zmq::send_flags::dontwait);
+      return false;
+    }
+    if (phase_ == 5) {
       // A valid but old packet must neither replace nor refresh the last result.
       const auto old = monotonicNs() - 600000000ULL;
       if (!encodeTimed(packet_.data(), kTimedSize, 2, old, rgb_.data(), rgb_.size()))
@@ -448,8 +480,10 @@ int run(QApplication& app, Detector& detector, LiveSession* session, bool test) 
   bool passed = false;
   QObject::connect(&refresh, &QTimer::timeout, &viewer, [&] {
     try {
-      viewer.showResult(pipeline.take());
-      if (mock && mock->step(viewer) && pipeline.sawRejectedPackets()) {
+      bool cleared = false;
+      auto result = pipeline.take(cleared);
+      viewer.showResult(std::move(result), cleared);
+      if (mock && mock->step(viewer, cleared) && pipeline.sawRejectedPackets()) {
         passed = true;
         app.quit();
       }
@@ -479,7 +513,7 @@ int run(QApplication& app, Detector& detector, LiveSession* session, bool test) 
     return 1;
   }
   std::cout << "Model inference, legacy/compact/timed loopback, frame rollover, "
-               "expiry and idle shutdown passed\n";
+               "pressure recovery, expiry and idle shutdown passed\n";
   return 0;
 }
 }  // namespace

@@ -50,6 +50,15 @@ int main() {
   CHECK(continuity(FrameStamp{now, 23, false}, {now + 10ms, 0, false}) == Continuity::Reset);
   CHECK(continuity(FrameStamp{now, 5, true}, {now + 10ms, 2, true}) == Continuity::Reset);
   CHECK(continuity(FrameStamp{now, 1, true}, {now + 10ms, 2, false}) == Continuity::Reset);
+  PressureFence pressure;
+  CHECK(pressure.accepts(now) && !pressure.pending());
+  pressure.mark(now);
+  pressure.mark(now + 10ms);
+  CHECK(pressure.pending() && !pressure.accepts(now + 10ms));
+  CHECK(pressure.accepts(now + 11ms));  // New frame may already be waiting.
+  CHECK(pressure.resetDisplay() && !pressure.resetDisplay() && pressure.pending());
+  CHECK(pressure.resetWorker() && !pressure.resetWorker());
+  CHECK(!pressure.accepts(now) && pressure.accepts(now + 20ms));
   Pace pace;
   pace.record(200ms);
   CHECK(pace.period() == 200ms);

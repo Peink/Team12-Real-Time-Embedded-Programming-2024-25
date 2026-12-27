@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace team12::vision {
 using Clock = std::chrono::steady_clock;
@@ -17,6 +18,26 @@ struct FrameStamp {
   Clock::time_point source;
   std::uint64_t number;
   bool timed;
+};
+
+// Access under the pipeline lock. The GUI and worker each clear once even
+// when the first post-pressure frame arrives before either can wake up.
+class PressureFence {
+ public:
+  void mark(Clock::time_point source) {
+    if (!barrier_ || source > *barrier_) barrier_ = source;
+    worker_ = display_ = true;
+  }
+  bool accepts(Clock::time_point source) const {
+    return !barrier_ || source > *barrier_;
+  }
+  bool pending() const { return worker_; }
+  bool resetWorker() { return std::exchange(worker_, false); }
+  bool resetDisplay() { return std::exchange(display_, false); }
+
+ private:
+  std::optional<Clock::time_point> barrier_;
+  bool worker_ = false, display_ = false;
 };
 
 // The old sequence wraps at 65535. Skips are normal when sampling a faster

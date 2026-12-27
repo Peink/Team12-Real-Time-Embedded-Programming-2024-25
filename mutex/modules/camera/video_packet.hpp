@@ -19,6 +19,10 @@ inline constexpr std::size_t kLegacySize = kHeader + 2 * kPixels;
 // T12 + version 1, little-endian uint64 frame number and monotonic nanoseconds.
 inline constexpr std::uint8_t kTimedTag[] = {'T', '1', '2', 1};
 inline constexpr std::size_t kTimedSize = kCompactSize + sizeof(kTimedTag) + 16;
+// v2 is reserved for a loopback-only pressure hint. The payload is still
+// RGB888. The extra bytes carry flags and an XOR check of the metadata only.
+inline constexpr std::size_t kPressureSize = kTimedSize + 2;
+inline constexpr std::uint8_t kPressureFlag = 1;
 inline constexpr char kCapture[] = "start_capture";
 
 struct FrameView {
@@ -26,6 +30,7 @@ struct FrameView {
   const std::uint8_t* rgb = nullptr;  // Borrowed until the packet is released.
   std::uint64_t frameNumber = 0;
   std::uint64_t capturedNs = 0;
+  bool pressure = false;
   bool timed() const { return capturedNs != 0; }
 };
 
@@ -47,7 +52,13 @@ inline void writeLe64(std::uint8_t* data, std::uint64_t value) {
 }
 
 inline bool validSize(std::size_t n) {
-  return n == kCompactSize || n == kLegacySize || n == kTimedSize;
+  return n == kCompactSize || n == kLegacySize || n == kTimedSize || n == kPressureSize;
+}
+
+inline std::uint8_t metadataCheck(const std::uint8_t* tag) {
+  std::uint8_t check = 0;
+  for (std::size_t i = 0; i < kPressureSize - kCompactSize - 1; ++i) check ^= tag[i];
+  return check;
 }
 
 inline bool decode(const void* data, std::size_t size, FrameView& out) {
@@ -56,9 +67,14 @@ inline bool decode(const void* data, std::size_t size, FrameView& out) {
   const auto* bytes = static_cast<const std::uint8_t*>(data);
   FrameView parsed;
   std::memcpy(&parsed.sequence, data, kHeader);
-  if (size == kTimedSize) {
+  if (size == kTimedSize || size == kPressureSize) {
     const auto* tag = bytes + kCompactSize;
-    if (std::memcmp(tag, kTimedTag, sizeof(kTimedTag)) != 0) return false;
+    if (std::memcmp(tag, kTimedTag, 3) != 0) return false;
+    if (size == kPressureSize) {
+      if (tag[3] != 2 || bytes[kTimedSize] != kPressureFlag ||
+          bytes[kPressureSize - 1] != metadataCheck(tag)) return false;
+      parsed.pressure = true;
+    } else if (tag[3] != kTimedTag[3]) return false;
     parsed.frameNumber = readLe64(tag + 4);
     parsed.capturedNs = readLe64(tag + 12);
     if (!parsed.timed() || static_cast<std::uint16_t>(parsed.frameNumber) != parsed.sequence)
@@ -95,14 +111,21 @@ inline bool encode(void* data, std::size_t size, std::uint16_t sequence,
 
 inline bool encodeTimed(void* data, std::size_t size, std::uint64_t frameNumber,
                         std::uint64_t capturedNs, const std::uint8_t* rgb,
-                        std::size_t available, std::size_t stride = kStride) {
-  if (size != kTimedSize || capturedNs == 0 ||
+                        std::size_t available, std::size_t stride = kStride,
+                        bool pressure = false) {
+  if (size != (pressure ? kPressureSize : kTimedSize) || capturedNs == 0 ||
       !encode(data, kCompactSize, static_cast<std::uint16_t>(frameNumber),
               rgb, available, stride)) return false;
   auto* tag = static_cast<std::uint8_t*>(data) + kCompactSize;
   std::memcpy(tag, kTimedTag, sizeof(kTimedTag));
   writeLe64(tag + 4, frameNumber);
   writeLe64(tag + 12, capturedNs);
+  if (pressure) {
+    tag[3] = 2;
+    auto* bytes = static_cast<std::uint8_t*>(data);
+    bytes[kTimedSize] = kPressureFlag;
+    bytes[kPressureSize - 1] = metadataCheck(tag);
+  }
   return true;
 }
 

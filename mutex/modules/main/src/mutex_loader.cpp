@@ -17,8 +17,10 @@ void mutexLoader::stop() {
   for (auto& node : node_objs_) {
     node->setNodeCallbackInterfaceList(nullptr);
     node->setTimingRecorder(nullptr);
+    node->setInputPressure(nullptr);
   }
   node_objs_.clear();
+  pressure_.clear();
   if (timing_ && !timing_->writeCsv())
     std::cerr << "Cannot write timing CSV. Choose a new writable path.\n";
   timing_.reset();
@@ -46,6 +48,8 @@ void mutexLoader::createNode(const mutexNode::AudioSink& audio) {
     node->setNodeCallbackInterfaceList(&node_objs_);
   }
 
+  keyboard->setInputPressure(&pressure_);
+  camera->setInputPressure(&pressure_);
   finger->onInit();
   camera->onInit();
   echo->onInit();

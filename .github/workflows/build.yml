@@ -33,6 +33,7 @@ jobs:
             -DBUILD_DEVICE=OFF -DTEAM12_BUILD_VISION=ON -DTEAM12_FETCH_MODELS=ON
           cmake --build mutex/build/face -j2
           ctest --test-dir mutex/build/face -R '^face_' -V --no-tests=error
+          ctest --test-dir mutex/build/face -R '^face_(session|live_features|view)$' --repeat until-fail:2 --output-on-failure
       - name: Build the Linux device modules and run CTest
         run: |
           make -C mutex arm
@@ -46,8 +47,8 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake --build mutex/build/sanitize -j2 --target keypad_test keypad_matrix_test \
             pin_store_test keypad_adapter_test keypad_scan_test erase_warning_test \
-            finger_runtime_test camera_test video_packet_test
-          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|finger_runtime|camera_buffers|video_packet'
+            finger_runtime_test camera_test video_packet_test runtime_trace_test team12_trace_report team12_replay_report
+          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|finger_runtime|camera_buffers|video_packet|runtime_trace|trace_report|replay_report'
       - name: Check staged installation without starting hardware
         run: |
           make -C mutex install PREFIX="$RUNNER_TEMP/stage"
@@ -89,7 +90,17 @@ jobs:
           TEAM12_TIMING_CSV=measurements/timing.csv "$bench/replay_after" measurements/instrumented.csv 25 200
           mutex/build/arm/team12_trace_report measurements/timing.csv > measurements/stages.csv
           cat measurements/stages.csv
+          "$bench/replay_after" measurements/normal_2hz.csv 20 500
           TEAM12_REPLAY_CPU=first "$bench/replay_after" measurements/affinity.csv 25 200
+          for policy in rr fifo; do
+            rc=0
+            TEAM12_REPLAY_POLICY="$policy" timeout 12 "$bench/replay_after" "measurements/$policy.csv" 10 200 || rc=$?
+            case "$rc" in
+              0) echo "$policy completed" ;;
+              3) echo "$policy unavailable on this runner" ;;
+              *) exit "$rc" ;;
+            esac
+          done
           for round in 1 2 3 4 5; do
             order="v3 after"
             if (( round % 2 == 0 )); then order="after v3"; fi
@@ -98,18 +109,25 @@ jobs:
               mutex/build/arm/bench/replay_"$version" "measurements/${version}_${round}.csv" 25 200
             done
           done
-      - name: Compare key replay with and without a separate 5 Hz YuNet workload
+      - name: Compare controls with 5 Hz YuNet and combined YuNet plus SFace work
         run: |
           face=mutex/build/face/vision
           yunet=("$face"/models/face_detection_yunet_*.onnx)
           sface=("$face"/models/face_recognition_sface_*.onnx)
           for round in 1 2 3 4 5; do
-            order="control vision"
-            if (( round % 2 == 0 )); then order="vision control"; fi
+            case "$round" in
+              1) order="control vision full" ;;
+              2) order="full vision control" ;;
+              3) order="vision full control" ;;
+              4) order="control full vision" ;;
+              5) order="full control vision" ;;
+            esac
             for version in $order; do
-              if [[ $version == vision ]]; then
-                marker="$RUNNER_TEMP/face-load-$round"
-                "$face/face_model_test" "${yunet[0]}" "${sface[0]}" "$marker" &
+              if [[ $version != control ]]; then
+                marker="$RUNNER_TEMP/face-load-$version-$round"
+                options=()
+                if [[ $version == full ]]; then options+=(--with-sface); fi
+                "$face/face_model_test" "${yunet[0]}" "${sface[0]}" "$marker" "${options[@]}" &
                 worker=$!
                 for attempt in {1..200}; do
                   if [[ -s "$marker.ready" ]]; then break; fi
@@ -118,12 +136,25 @@ jobs:
                 test -s "$marker.ready"
               fi
               mutex/build/arm/bench/replay_after "measurements/${version}_${round}.csv" 25 200
-              if [[ $version == vision ]]; then
+              if [[ $version != control ]]; then
                 touch "$marker.done"
                 wait "$worker"
               fi
             done
           done
+          mutex/build/arm/team12_replay_report measurements > measurements/summary.csv
+          cat measurements/summary.csv
+      - name: Exercise concurrent simulated I/O and monitor the replay
+        run: |
+          bin=mutex/build/arm
+          "$bin/bench/replay_after" measurements/mixed.csv 100 200 1 1000 &
+          replay=$!
+          "$bin/team12_monitor" "$replay" 15 1000 > measurements/system.csv &
+          monitor=$!
+          ctest --test-dir "$bin" --repeat until-fail:2 -R '^(finger_runtime|camera_buffers|erase_warning)$' -j3 --output-on-failure --no-tests=error
+          wait "$monitor"
+          wait "$replay"
+          head -5 measurements/system.csv
       - uses: actions/upload-artifact@v6
         with:
           name: replay-${{ matrix.runner }}

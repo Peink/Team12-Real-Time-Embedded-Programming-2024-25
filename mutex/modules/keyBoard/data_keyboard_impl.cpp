@@ -250,6 +250,8 @@ void dataKeyBoardImpl::scan() {
                       ? matrix_.sample(row, column) : Matrix::invalid;
         if (key != Matrix::idle) {
           if (key == Matrix::invalid || keys_.size() >= 8) {
+            if (pressure_ && key != Matrix::invalid && keys_.size() >= 8)
+              pressure_->observe(Keypad::Clock::now(), {}, true);
             if (timing_ && valid)
               timing_->mark(keys_.size() >= 8 ? Stage::Overflow : Stage::ScanError, 0);
             ++faults_;
@@ -281,6 +283,8 @@ void dataKeyBoardImpl::dispatch() {
     ready_.wait_for(lock, 50ms, [this] { return !running_ || !keys_.empty(); });
     if (!running_) return;
     const auto now = Keypad::Clock::now();
+    if (pressure_ && !keys_.empty() && keys_.front().key != Matrix::invalid)
+      pressure_->observe(now, now - keys_.front().released, false);
     if (pad_.expire(now)) {
       clearInputs();
       matrix_.requireRelease();
