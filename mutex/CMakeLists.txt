@@ -47,6 +47,14 @@ if(BUILD_TESTING)
     target_include_directories(keypad_matrix_test PRIVATE include)
     add_test(NAME keypad_matrix COMMAND keypad_matrix_test)
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(pin_store_test tests/pin_store_test.cpp modules/keyBoard/pin_store.cpp)
+        target_include_directories(pin_store_test PRIVATE include)
+        target_link_options(pin_store_test PRIVATE
+            -Wl,--wrap=write -Wl,--wrap=close -Wl,--wrap=fsync -Wl,--wrap=rename -Wl,--wrap=read)
+        add_test(NAME pin_store COMMAND pin_store_test)
+    endif()
+
     if(BUILD_DEVICE)
         add_executable(serial_test tests/serial_test.cpp)
         target_link_libraries(serial_test PRIVATE serial)
