@@ -140,6 +140,23 @@ void navigation() {
 }
 
 void changes() {
+  // At both new-PIN prompts, an interruption must discard the partial
+  // entry and previously verified credentials, even when reselecting Change.
+  for (bool repeat : {false, true}) {
+    for (int key : {cancel, finger, change, enroll, erase}) {
+      Fixture keys;
+      keys.authorize(change, Action::RequestNew);
+      if (repeat) CHECK(keys.submit(replacement) == Action::RepeatNew);
+      keys.type(current.substr(0, 3));
+      const auto action = keys.press(key);
+      if (key == cancel) CHECK(action == Action::Cancelled);
+      else if (key == finger) CHECK(action == Action::None);
+      else CHECK(action == Action::RequestCurrent);
+      CHECK(keys.submit(current.substr(3)) == Action::Invalid);
+      CHECK(keys.submit(current) == Action::Accepted);
+    }
+  }
+
   Fixture mismatch;
   mismatch.authorize(change, Action::RequestNew);
   CHECK(mismatch.submit(replacement) == Action::RepeatNew);

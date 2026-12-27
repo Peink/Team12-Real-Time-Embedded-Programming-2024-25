@@ -95,6 +95,18 @@ void checkAdapter(const fs::path& dir) {
     press(10, "9.wav");
   }
   require(finger->verified == 1, "Fingerprint key was lost or repeated");
+  press(15);
+  require(finger->verified == 2, "Idle fingerprint verification was lost or repeated");
+  press(12, "4.wav");
+  type(original);
+  press(10, "5.wav");
+  type(next);
+  press(10, "6.wav");
+  type(next);
+  press(15);
+  press(10, "9.wav");
+  require(finger->verified == 3 && store.load() == original,
+          "Fingerprint verification did not safely interrupt the PIN change");
   press(13, "4.wav");
   type(original);
   press(10);

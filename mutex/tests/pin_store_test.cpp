@@ -51,6 +51,15 @@ void checkStore(const fs::path& dir) {
               info.st_size == 6,
           "Wrong file permissions or size");
 
+  // Privileged processes may still read mode 0000. Also exercise a load
+  // failure unconditionally, independent of the test runner's privileges.
+  require(::chmod(path.c_str(), 0000) == 0, "Permission test setup failed");
+  if (::access(path.c_str(), R_OK) != 0)
+    require(!store.load(), "Unreadable file accepted");
+  require(::chmod(path.c_str(), 0600) == 0, "Permission restore failed");
+  fault = Fault::ReadbackClose;
+  require(!store.load() && fault == Fault::None, "Failed load accepted");
+
   Pin invalid = first;
   invalid[4] = '\0';
   require(store.save(invalid) == SaveResult::Unchanged && store.load() == first,
