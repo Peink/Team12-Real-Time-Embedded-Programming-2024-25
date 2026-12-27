@@ -8,11 +8,21 @@ namespace lcy {
 
 mutexLoader::mutexLoader() = default;
 
-void mutexLoader::run() {
-  if (node_objs_.empty()) createNode();
+mutexLoader::~mutexLoader() { stop(); }
+
+void mutexLoader::stop() {
+  if (node_objs_.empty()) return;
+  // Stop all event sources while every callback target still exists.
+  for (auto index : {1, 2, 0, 3}) node_objs_[index]->stop();
+  for (auto& node : node_objs_) node->setNodeCallbackInterfaceList(nullptr);
+  node_objs_.clear();
 }
 
-void mutexLoader::createNode() {
+void mutexLoader::run(mutexNode::AudioSink audio) {
+  if (node_objs_.empty()) createNode(audio);
+}
+
+void mutexLoader::createNode(const mutexNode::AudioSink& audio) {
   auto finger = mutexNodeFactory::createNode("finger");
   auto keyboard = mutexNodeFactory::createNode("keyBoard");
   auto echo = mutexNodeFactory::createNode("echo");
@@ -23,8 +33,10 @@ void mutexLoader::createNode() {
   // The keyboard consumes key feedback before Echo handles the same event.
   // Bind the entire list before workers can broadcast, including nested events.
   node_objs_ = {finger, keyboard, echo, camera};
-  for (const auto& node : node_objs_)
+  for (const auto& node : node_objs_) {
+    node->setAudioSink(audio);
     node->setNodeCallbackInterfaceList(&node_objs_);
+  }
 
   finger->onInit();
   camera->onInit();

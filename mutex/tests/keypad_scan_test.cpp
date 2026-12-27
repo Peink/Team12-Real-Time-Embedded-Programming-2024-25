@@ -18,7 +18,9 @@ using keypad::Matrix;
 gpiod_chip chip;
 std::array<gpiod_line, 32> lines{};
 std::promise<void> finished;
-// Only the scanner writes these counters. Read them after its destructor joins.
+// Scanner-owned state. The dispatcher sees only the completion snapshot.
+std::atomic<unsigned> completedAxes{0};
+bool eventValid = true;
 unsigned axis = 0, inputs = 0, waits = 0, edges = 0, events = 0, closes = 0;
 bool valid = true, low = false, high = false;
 
@@ -40,7 +42,7 @@ struct Recorder final : lcy::mutexNode {
   void onInit() override {}
   void hasEventCallback(lcy::mutex_event_with_param& event) override {
     // Four idle scans, five held, then three stable release scans.
-    valid &= axis == 24 && event.event_type == KEY_PRESS_EVENT &&
+    eventValid &= completedAxes >= 24 && event.event_type == KEY_PRESS_EVENT &&
              event.param && *static_cast<int*>(event.param) == 6;
     ++events;
   }
@@ -48,7 +50,6 @@ struct Recorder final : lcy::mutexNode {
 }  // namespace
 
 extern "C" {
-int __wrap_system(const char*) { valid = false; return 0; }
 gpiod_chip* gpiod_chip_open_by_name(const char*) { return &chip; }
 void gpiod_chip_close(gpiod_chip*) { ++closes; }
 gpiod_line* gpiod_chip_get_line(gpiod_chip*, unsigned pin) {
@@ -93,7 +94,8 @@ void gpiod_line_release_bulk(gpiod_line_bulk* bulk) {
   for (unsigned i = 0; i < bulk->num_lines; ++i) gpiod_line_release(bulk->lines[i]);
   low = high = false;
   inputs = waits = 0;
-  if (++axis == 32) finished.set_value();  // Observe four more idle scans.
+  completedAxes = ++axis;
+  if (axis == 32) finished.set_value();  // Observe four more idle scans.
 }
 }  // extern "C"
 
@@ -109,7 +111,7 @@ int main() {
     completed = done.wait_for(2s) == std::future_status::ready;
   }
   for (const auto& line : lines) valid &= !line.owned;
-  if (!completed || !valid || closes != 1 || edges != 10 || events != 1) {
+  if (!completed || !valid || !eventValid || closes != 1 || edges != 10 || events != 1) {
     std::cerr << "Keypad scan failed: check axis pulses, release and cleanup\n";
     return 1;
   }

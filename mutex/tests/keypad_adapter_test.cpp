@@ -58,6 +58,7 @@ void checkAdapter(const fs::path& dir) {
 
   auto finger = std::make_shared<Finger>();
   auto keyboard = std::make_shared<dataKeyBoardImpl>(path.string());
+  keyboard->setAudioSink([](const char* file) { audio.emplace_back(file); });
   auto echo = std::make_shared<Echo>();
   std::vector<std::shared_ptr<lcy::mutexNode>> nodes{finger, keyboard, echo};
   keyboard->setNodeCallbackInterfaceList(&nodes);
@@ -76,8 +77,7 @@ void checkAdapter(const fs::path& dir) {
                 echo->suppressed == echo->warnings,
             "Incorrect warning acknowledgement or duplicate key feedback");
     if (prompt) {
-      require(audio.size() == 1 &&
-                  audio.front() == std::string("aplay " HOME_PREFIX "audio/") + prompt,
+      require(audio.size() == 1 && audio.front() == prompt,
               "Wrong keypad prompt");
     } else {
       require(audio.empty(), "Unexpected keypad prompt");
@@ -160,12 +160,6 @@ void checkAdapter(const fs::path& dir) {
   press(10, "1.wav");
 }
 }  // namespace
-
-// Link this test with --wrap=system and --wrap=gpiod_chip_open_by_name.
-extern "C" int __wrap_system(const char* command) {
-  audio.emplace_back(command ? command : "");
-  return 0;
-}
 
 extern "C" gpiod_chip* __wrap_gpiod_chip_open_by_name(const char*) {
   ++openCalls;

@@ -55,10 +55,15 @@ bool scanAxis(gpiod_chip* chip, const Lines& inputs, const Lines& outputs,
   if (!lines.pulse(chip, inputs, outputs)) return false;
   usleep(1000);
 
-  const timespec timeout{0, 1000000};
+  // Outputs have already settled. Share a single deadline across all four
+  // event descriptors and still poll every line to detect chords.
+  const auto deadline = Keypad::Clock::now() + std::chrono::milliseconds(1);
   index = Matrix::idle;
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     auto* line = lines.owned[i];
+    const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        deadline - Keypad::Clock::now()).count();
+    const timespec timeout{0, remaining > 0 ? static_cast<long>(remaining) : 0L};
     const int status = gpiod_line_event_wait(line, &timeout);
     if (status < 0) return false;
     if (status == 0) continue;
@@ -75,10 +80,22 @@ bool scanAxis(gpiod_chip* chip, const Lines& inputs, const Lines& outputs,
 dataKeyBoardImpl::dataKeyBoardImpl(std::string path)
     : file_(std::move(path)), pad_(file_.load()) {}
 
-dataKeyBoardImpl::~dataKeyBoardImpl() {
-  running_ = false;
+dataKeyBoardImpl::~dataKeyBoardImpl() { stop(); }
+
+void dataKeyBoardImpl::stop() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    interrupted_ = true;
+    keys_.clear();
+    running_ = false;
+  }
+  ready_.notify_all();
   if (scanner_.joinable()) scanner_.join();
+  if (dispatcher_.joinable()) dispatcher_.join();
   if (chip_) gpiod_chip_close(chip_);
+  chip_ = nullptr;
+  pad_.reset();
+  matrix_.requireRelease();
 }
 
 void dataKeyBoardImpl::onInit() {
@@ -89,7 +106,33 @@ void dataKeyBoardImpl::onInit() {
     return;
   }
   running_ = true;
+  dispatcher_ = std::thread(&dataKeyBoardImpl::dispatch, this);
   scanner_ = std::thread(&dataKeyBoardImpl::scan, this);
+}
+
+// The only state-machine consumer owns the duration of this operation.
+// A key held through a warning must never turn into its confirmation.
+void dataKeyBoardImpl::beginExclusive() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  exclusive_ = true;
+  interrupted_ = touching_ || !keys_.empty();
+  keys_.clear();
+}
+
+bool dataKeyBoardImpl::endExclusive() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  exclusive_ = false;
+  barrier_ = Keypad::Clock::now();
+  matrix_.requireRelease();
+  return !interrupted_;
+}
+
+bool dataKeyBoardImpl::authorizationCurrent() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  // The synchronous adapter can also be used without a physical scanner.
+  if (!chip_) return true;
+  return running_ && faults_ == dispatchFaults_ &&
+         Keypad::Clock::now() - released_ <= std::chrono::milliseconds(100);
 }
 
 void dataKeyBoardImpl::notify(int type, void* param) {
@@ -107,7 +150,13 @@ void dataKeyBoardImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
   }
   const int key = *static_cast<const int*>(event.param);
   const auto action = pad_.press(key, Keypad::Clock::now(),
-      [this](const keypad::Pin& pin) { return file_.save(pin); });
+      [this](const keypad::Pin& pin) {
+        if (!authorizationCurrent()) return keypad::SaveResult::Unchanged;
+        beginExclusive();
+        const auto result = file_.save(pin);
+        if (!endExclusive()) std::cerr << "Input ignored while saving PIN. Retry.\n";
+        return result;
+      });
 
   switch (action) {
     case Action::None: break;
@@ -129,50 +178,96 @@ void dataKeyBoardImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
       playVideo("9.wav");
       break;
     case Action::Enroll:
-      notify(ADD_FINGER_EVENT);
+      if (authorizationCurrent()) notify(ADD_FINGER_EVENT);
+      else playVideo("3.wav");
       break;
     case Action::ConfirmErase: {
       std::cerr << "WARNING: Erase ALL fingerprints? Press delete again within "
                    "10 seconds after three short beeps. Any other key cancels.\n";
       event.keyFeedbackHandled = true;
       bool warned = false;
+      beginExclusive();
       notify(ERASE_WARNING_EVENT, &warned);
-      matrix_.requireRelease();
+      warned = endExclusive() && warned;
       pad_.warningFinished(warned, Keypad::Clock::now());
       if (!warned) {
-        std::cerr << "Erase cancelled. Warning unavailable.\n";
+        std::cerr << "Erase cancelled. Warning interrupted or input detected.\n";
         playVideo("3.wav");
       }
       break;
     }
     case Action::EraseAll:
-      notify(DELETE_FINGER_EVENT);
+      if (authorizationCurrent()) notify(DELETE_FINGER_EVENT);
+      else playVideo("3.wav");
       break;
   }
 }
 
 void dataKeyBoardImpl::scan() {
+  using namespace std::chrono_literals;
   while (running_) {
-    int row, column;
-    if (!scanAxis(chip_, Matrix::rows, Matrix::columns, row) ||
-        !scanAxis(chip_, Matrix::columns, Matrix::rows, column)) {
-      pad_.reset();
+    const auto started = Keypad::Clock::now();
+    int row = Matrix::idle, column = Matrix::idle;
+    const bool valid = scanAxis(chip_, Matrix::rows, Matrix::columns, row) &&
+                       scanAxis(chip_, Matrix::columns, Matrix::rows, column);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!running_) return;
+      touching_ = !valid || row != Matrix::idle || column != Matrix::idle;
+      if (exclusive_) {
+        if (touching_) interrupted_ = true;
+      } else {
+        // A scan that straddled the end of a warning must not silently
+        // discard a touch or turn it into a new confirmation.
+        int key = valid && !(started <= barrier_ && touching_)
+                      ? matrix_.sample(row, column) : Matrix::invalid;
+        if (key != Matrix::idle) {
+          if (key == Matrix::invalid || keys_.size() >= 8) {
+            ++faults_;
+            keys_.clear();
+            matrix_.requireRelease();
+            key = Matrix::invalid;
+          }
+          keys_.push_back({key, Keypad::Clock::now()});
+          ready_.notify_one();
+        }
+      }
+    }
+    // Keep the debounce interval independent of how many lines were active.
+    std::this_thread::sleep_until(started + (valid ? 12ms : 100ms));
+  }
+}
+
+void dataKeyBoardImpl::dispatch() {
+  using namespace std::chrono_literals;
+  while (running_) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    ready_.wait_for(lock, 50ms, [this] { return !running_ || !keys_.empty(); });
+    if (!running_) return;
+    const auto now = Keypad::Clock::now();
+    if (pad_.expire(now)) {
+      keys_.clear();
       matrix_.requireRelease();
-      std::cerr << "Keyboard GPIO scan failed. Input cancelled.\n";
-      usleep(100000);
+      lock.unlock();
+      playVideo("3.wav");
       continue;
     }
-    if (pad_.expire(Keypad::Clock::now())) {
-      matrix_.requireRelease();
-      playVideo("3.wav");
-    }
-    int key = matrix_.sample(row, column);
-    if (key == Matrix::invalid) {
+    if (keys_.empty()) continue;
+    auto input = keys_.front();
+    keys_.pop_front();
+    released_ = input.released;
+    dispatchFaults_ = faults_;
+    if (input.key == Matrix::invalid || now - input.released > 100ms) {
       pad_.reset();
+      keys_.clear();
+      matrix_.requireRelease();
+      lock.unlock();
+      std::cerr << "Keyboard scan invalid or delayed. Input cancelled.\n";
       playVideo("9.wav");
-    } else if (key != Matrix::idle) {
-      notify(KEY_PRESS_EVENT, &key);
+      continue;
     }
-    usleep(1000);
+    lock.unlock();
+    // This thread owns both the payload and the synchronous callback chain.
+    notify(KEY_PRESS_EVENT, &input.key);
   }
 }

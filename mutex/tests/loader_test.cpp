@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace {
-std::vector<std::string> started, delivered;
+std::vector<std::string> started, delivered, stopped;
 
 class Probe final : public lcy::mutexNode {
  public:
@@ -32,6 +32,12 @@ class Probe final : public lcy::mutexNode {
     delivered.push_back(name_);
   }
 
+  void stop() override {
+    if (!nodeCallbackInterfaceList || nodeCallbackInterfaceList->size() != 4)
+      throw std::runtime_error("Callback targets destroyed before stop");
+    stopped.push_back(name_);
+  }
+
  private:
   std::string name_;
 };
@@ -50,5 +56,9 @@ int main() {
     std::cerr << "Unexpected initialization or dispatch order\n";
     return 1;
   }
+  loader.stop();
+  loader.stop();
+  if (stopped != std::vector<std::string>{"keyBoard", "echo", "finger", "camera"})
+    return 1;
   return 0;
 }

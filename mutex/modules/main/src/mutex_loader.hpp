@@ -13,11 +13,13 @@ namespace lcy {
 class mutexLoader {
  public:
   explicit mutexLoader();
-  void run();
+  ~mutexLoader();
+  void run(mutexNode::AudioSink audio = {});
+  void stop();
 
  private:
   std::vector<std::shared_ptr<mutexNode>> node_objs_;
-  void createNode();
+  void createNode(const mutexNode::AudioSink& audio);
 };
 
 }  // namespace lcy

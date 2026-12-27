@@ -25,7 +25,7 @@ bool Keypad::expire(Clock::time_point now) {
   return true;
 }
 
-// Playback is synchronous with scanning. Give the user the full interval
+// The state consumer waits for feedback while scanning continues. Give the full interval
 // after the warning, and revoke the operation if the warning did not play.
 void Keypad::warningFinished(bool played, Clock::time_point now) {
   if (stage_ != Stage::Warning) return;

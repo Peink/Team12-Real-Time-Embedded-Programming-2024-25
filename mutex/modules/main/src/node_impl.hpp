@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "mutex_loader.hpp"
+#include "audio_player.hpp"
 
 class NodeImpl {
  public:
@@ -14,6 +15,7 @@ class NodeImpl {
   void start();
 
  private:
+  lcy::AudioPlayer audio_;
   const std::unique_ptr<lcy::mutexLoader> loader_;
 };
 

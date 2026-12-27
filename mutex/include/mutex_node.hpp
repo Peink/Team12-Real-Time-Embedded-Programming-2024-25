@@ -4,9 +4,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define HOME_PREFIX "/home/team12/embedded-project-door-lock/"
@@ -48,6 +50,7 @@ class mutexNode {
   virtual ~mutexNode() = default;
 
   virtual void onInit() = 0;
+  virtual void stop() {}
 
   void setNodeCallbackInterfaceList(
       std::vector<std::shared_ptr<mutexNode>>* list) {
@@ -66,20 +69,13 @@ class mutexNode {
 
   std::vector<std::shared_ptr<mutexNode>>* nodeCallbackInterfaceList = nullptr;
 
-  char play_order[2048];
-
-  void playVideo(const char* file) {
-    memset(play_order, 0, 2048);
-    snprintf(play_order, 2048, "aplay %s%s%s", HOME_PREFIX, "audio/",file);
-    int result = system(play_order);
-    if (result == 0) {
-      // std::cout << "Script executed successfully." << std::endl;
-    } else {
-      std::cerr << "Script execution failed with code: " << result << std::endl;
-    }
-  }
+  using AudioSink = std::function<void(const char*)>;
+  // Installed by the loader before any producer starts.
+  void setAudioSink(AudioSink sink) { audio_ = std::move(sink); }
+  void playVideo(const char* file) const { if (audio_) audio_(file); }
 
  private:
+  AudioSink audio_;
 };
 }  // namespace lcy
 

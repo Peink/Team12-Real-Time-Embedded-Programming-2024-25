@@ -1,14 +1,14 @@
-#ifndef _DATA_ECHO_IMPL_H_
-#define _DATA_ECHO_IMPL_H_
+#pragma once
 
 #include <gpiod.h>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <mutex>
+#include <optional>
 #include <thread>
-#include <vector>
 
 #include "mutex_node.hpp"
 
@@ -17,63 +17,36 @@
 #define BING_PIN 2
 #define CHIP_NAME "gpiochip0"
 
-#ifndef CONSUMER
-#define CONSUMER "Consumer"
-#endif
-
 class dataEchoImpl : public lcy::mutexNode {
  public:
-  dataEchoImpl();
-  ~dataEchoImpl();
-
+  ~dataEchoImpl() override;
   void onInit() override;
-  void hasEventCallback(lcy::mutex_event_with_param &e) override;
-
-  typedef struct {
-    gpiod_line_event event;
-  } echo_event;
-
-  class EchoEventCallbackInterface {
-   public:
-    virtual void hasEvent(echo_event &e) = 0;
-  };
-
-  void registerCallback(EchoEventCallbackInterface *ci) {
-    adsCallbackInterfaces.push_back(ci);
-  }
-
+  void stop() override;
+  void hasEventCallback(lcy::mutex_event_with_param& event) override;
   void buzzerStart();
   void buzzerEnd();
 
  private:
-  std::thread echoDataCheckThread_;
+  std::mutex lifecycle_;
   std::atomic<bool> running_{false};
-  void echoDataCheckRun_();
-  std::vector<EchoEventCallbackInterface *> adsCallbackInterfaces;
-  void echoEvent(echo_event &e);
+  std::thread sensorThread_, feedbackThread_;
+  gpiod_chip* chip_ = nullptr;
+  gpiod_line* buzzer_ = nullptr;
+  gpiod_line* trigger_ = nullptr;
+  gpiod_line* echo_ = nullptr;
+  void shutdown();
+  void monitor();
+  std::optional<std::chrono::nanoseconds> measurePulse();
 
-  gpiod_chip *chip_ = nullptr;
-  gpiod_line *buzzer_ = nullptr;
-  gpiod_line *trigger_ = nullptr;
-  gpiod_line *echo_ = nullptr;
-  void closeGpio();
-
-  std::mutex buzzerMutex_;
-  std::condition_variable interrupted_;
-  bool alarmActive_ = false;
-  bool pulsing_ = false;
-  bool cancelPulse_ = false;
-  bool buzzerFault_ = false;
-  bool driveBuzzer(int level);
-  bool pulseBuzzer(int count, std::chrono::milliseconds duration);
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  bool feedback_ = false;
+  bool alarm_ = false;
+  bool fault_ = false;
+  bool cancelled_ = false;
+  std::optional<std::promise<bool>> warning_;
+  std::chrono::steady_clock::time_point silentUntil_{};
+  bool drive(int level);
+  void feedbackLoop();
+  bool warn();
 };
-
-class echoEventInterFace : public dataEchoImpl::EchoEventCallbackInterface {
- public:
-  echoEventInterFace() = default;
-  ~echoEventInterFace() = default;
-  void hasEvent(dataEchoImpl::echo_event &e) override;
-  bool start_catch_picture_flag = true;
-};
-
-#endif
