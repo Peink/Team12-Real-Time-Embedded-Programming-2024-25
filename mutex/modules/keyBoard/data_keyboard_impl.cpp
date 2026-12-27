@@ -41,11 +41,11 @@ dataKeyBoardImpl::~dataKeyBoardImpl() {
 }
 
 void dataKeyBoardImpl::releaseGpioSrc() {
-  for (int i = 0; i < gpio_c.size(); i++) {
+  for (std::size_t i = 0; i < gpio_c.size(); i++) {
     if (gpio_c[i].line != nullptr) gpiod_line_release(gpio_c[i].line);
   }
 
-  for (int i = 0; i < gpio_r.size(); i++) {
+  for (std::size_t i = 0; i < gpio_r.size(); i++) {
     if (gpio_r[i].line != nullptr) gpiod_line_release(gpio_r[i].line);
   }
   usleep(1000);
@@ -84,10 +84,6 @@ void dataKeyBoardImpl::setEventListen(gpiod_chip *chip, gpio_t *gpio_) {
 
 void dataKeyBoardImpl::startListen(gpiod_chip *chip, gpio_t *gpio_,
                                    gpio_check_t *gpio_check_) {
-  /* Notify event up to 20 times */
-  int ret, j = 0;
-  int count = 0;
-  int last_num = 0;
   int val = 0;
   gpio_->line = gpiod_chip_get_line(chip, gpio_->line_num);
   if (!gpio_->line) {
@@ -270,29 +266,29 @@ void dataKeyBoardImpl::hasEventCallback(lcy::mutex_event_with_param &e) {
 
 void dataKeyBoardImpl::start() {
   while (checkKeyBoardRunFlag_) {
-    for (int i = 0; i < gpio_r.size(); i++) {
+    for (std::size_t i = 0; i < gpio_r.size(); i++) {
       setEventListen(chip, &gpio_r[i]);
     }
     usleep(1000);
-    for (int i = 0; i < gpio_c.size(); i++) {
+    for (std::size_t i = 0; i < gpio_c.size(); i++) {
       setOutputHight(chip, &gpio_c[i]);
     }
     usleep(1000);
-    for (int i = 0; i < gpio_r.size(); i++) {
+    for (std::size_t i = 0; i < gpio_r.size(); i++) {
       startListen(chip, &gpio_r[i], &row);
     }
 
     releaseGpioSrc();
 
-    for (int i = 0; i < gpio_c.size(); i++) {
+    for (std::size_t i = 0; i < gpio_c.size(); i++) {
       setEventListen(chip, &gpio_c[i]);
     }
     usleep(1000);
-    for (int i = 0; i < gpio_r.size(); i++) {
+    for (std::size_t i = 0; i < gpio_r.size(); i++) {
       setOutputHight(chip, &gpio_r[i]);
     }
     usleep(1000);
-    for (int i = 0; i < gpio_c.size(); i++) {
+    for (std::size_t i = 0; i < gpio_c.size(); i++) {
       startListen(chip, &gpio_c[i], &column);
     }
     releaseGpioSrc();

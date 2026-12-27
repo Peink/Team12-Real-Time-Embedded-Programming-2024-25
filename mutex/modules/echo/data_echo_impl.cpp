@@ -119,9 +119,6 @@ void dataEchoImpl::setEventListen(gpiod_chip *chip, gpio_t *gpio_) {
 }
 
 void dataEchoImpl::startEventListen(gpiod_chip *chip, gpio_t *gpio_) {
-  int ret, j = 0;
-  int count = 0;
-  int last_num = 0;
   int val = 0;
    //Reads the current value and interprets 
   gpio_->line = gpiod_chip_get_line(chip, gpio_->line_num);

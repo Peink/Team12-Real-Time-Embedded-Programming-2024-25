@@ -1,7 +1,7 @@
 #include "camera.hpp"
 
 Camera::Camera(const char* deviceName, int height, int width)
-    : fd_(-1), bufferCount_(0), height_(height), width_(width) {
+    : fd_(-1), height_(height), width_(width), bufferCount_(0) {
   deviceName_ = std::string(deviceName);
   ImgRgbDataSize_ = height * width * 3;
   ImgRgbData_ = new char[ImgRgbDataSize_];
@@ -50,7 +50,8 @@ int Camera::onInit(const char* deviceName, int height, int width) {
     return -1;
   }
 
-  if (fmt.fmt.pix.width == width_ && fmt.fmt.pix.height == height_ &&
+  if (fmt.fmt.pix.width == static_cast<uint32_t>(width_) &&
+      fmt.fmt.pix.height == static_cast<uint32_t>(height_) &&
       fmt.fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG) {
     // LOG_INFO("Set successful!\n");
   } else {

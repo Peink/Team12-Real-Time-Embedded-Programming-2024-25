@@ -94,8 +94,9 @@ void MainWindow::showmat() {
   init_img = QImage(init_mat.data, init_mat.cols, init_mat.rows,
                     static_cast<int>(init_mat.step), QImage::Format_RGB888);
   img_locker.unlock();
-  this->ui->PictureView->setPixmap(QPixmap::fromImage(img));
-  this->ui->PictureView->resize(this->ui->PictureView->pixmap()->size());
+  const auto pixmap = QPixmap::fromImage(img);
+  ui->PictureView->setPixmap(pixmap);
+  ui->PictureView->resize(pixmap.size());
 }
 
 void MainWindow::viewRun() {
