@@ -102,7 +102,10 @@ CI validates the two model forward paths using synthetic inputs, including
 landmark alignment on a deterministic texture. It checks that blank images
 do not become successful comparisons. This checks integration, not biometric
 accuracy. The paced workload repeats a synthetic moving rectangle while
-another process runs the real keyboard code with simulated GPIO. Its
+another process runs the real keyboard code with simulated GPIO. A readiness
+file after model warm-up gates replay. The load continues until the paired
+replay signals completion. Its CPU time is separate from the replay process.
+The reported inference rate uses the measured interval including pacing. Its
 latency excludes Qt rendering, video transport and a physical camera.
 Compare the paired control and vision CSVs on the same runner. For a board
 test also record full camera FPS, frame age, dropped detections, temperature,

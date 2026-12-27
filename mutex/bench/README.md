@@ -38,7 +38,10 @@ callback and before Echo. Elapsed time therefore includes debounce and
 dispatch but excludes the physical sound. Responses over 100 ms are late.
 The deadline miss fraction is (missing + late) / scheduled. Report loss
 alongside nearest-rank percentiles of completed samples. Scan intervals
-measure the time between first-row requests. A missing percentile is -1.
+measure the time between first-row requests. The mock also times first-row
+waits requested for up to 1 ms. Inspect this distribution before comparing
+platforms. A slow host timer can make a 100 ms closure too short for three
+complete samples. A missing percentile is -1.
 CPU is process CPU time divided by elapsed time. One fully occupied core
 is 100 percent. It includes the fake GPIO and both workers. A constant-low
 input deliberately exercises the old no-echo loop.

@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -35,15 +38,25 @@ void checkFeatures(const std::string& model) {
     throw std::runtime_error("SFace feature consistency check failed");
 }
 
-void profile(team12::vision::Detector& detector, int frames, bool paced) {
+void profile(team12::vision::Detector& detector, int frames, const std::string& marker) {
+  const bool paced = !marker.empty();
   cv::Mat image(480, 640, CV_8UC3, cv::Scalar(25, 30, 40));
   std::vector<double> elapsed;
   for (int i = 0; i < 5; ++i) detector.boxes(image);
   const auto start = Clock::now();
+  const auto cpuStart = std::clock();
   auto next = start;
   int stale = 0;
+  // Publish readiness only after warm-up. Keep doing real inference until the
+  // replay acknowledges completion. A missing acknowledgement is a failed run.
+  if (paced) {
+    std::ofstream ready(marker + ".ready");
+    ready << "ready\n";
+    ready.close();
+    if (!ready) throw std::runtime_error("Cannot signal model readiness");
+  }
+  bool done = false;
   for (int i = 0; i < frames; ++i) {
-    if (paced) std::this_thread::sleep_until(next);
     image.setTo(cv::Scalar(25, 30, 40));
     cv::rectangle(image, {i % 400, 75, 150, 120}, {50, 170, 80}, -1);
     const auto begin = Clock::now();
@@ -52,14 +65,24 @@ void profile(team12::vision::Detector& detector, int frames, bool paced) {
     const auto duration = Clock::now() - begin;
     if (duration >= 500ms) ++stale;
     elapsed.push_back(std::chrono::duration<double, std::milli>(duration).count());
+    if (paced) {
+      std::this_thread::sleep_until(next);
+      if (std::filesystem::exists(marker + ".done")) {
+        done = true;
+        break;
+      }
+    }
   }
+  if (paced && !done) throw std::runtime_error("Missing replay completion");
+  frames = static_cast<int>(elapsed.size());
   const auto seconds = std::chrono::duration<double>(Clock::now() - start).count();
+  const double cpu = 100. * (std::clock() - cpuStart) / CLOCKS_PER_SEC / seconds;
   std::sort(elapsed.begin(), elapsed.end());
   auto p = [&](int percentile) { return elapsed[(frames * percentile + 99) / 100 - 1]; };
   std::cout << "YUNET synthetic frames=" << frames << " paced=" << paced
             << " p50_ms=" << p(50) << " p95_ms=" << p(95) << " p99_ms=" << p(99)
-            << " stale=" << stale << " delivered_per_s="
-            << (frames - stale) / (seconds + (paced ? 0.2 : 0.0)) << '\n';
+            << " stale=" << stale << " inference_per_s=" << frames / seconds
+            << " model_cpu_pct=" << cpu << " elapsed_s=" << seconds << '\n';
 }
 }  // namespace
 
@@ -70,14 +93,15 @@ int main(int argc, char** argv) try {
   const cv::Mat blank(480, 640, CV_8UC3, cv::Scalar::all(0));
   if (!detector.boxes(blank).empty() || !detector.boxes({}).empty()) return 1;
   if (argc == 4) {
-    const int frames = std::stoi(argv[3]);
-    if (frames < 1 || frames > 100000) return 2;
-    profile(detector, frames, true);
+    const std::string marker = argv[3];
+    if (marker.empty() || std::filesystem::exists(marker + ".ready") ||
+        std::filesystem::exists(marker + ".done")) return 2;
+    profile(detector, 300, marker);
   } else {
     team12::vision::Verifier verifier(argv[1], argv[2]);
     if (verifier.compare(blank, blank).has_value()) return 1;
     checkFeatures(argv[2]);
-    profile(detector, 100, false);
+    profile(detector, 100, {});
   }
   return 0;
 } catch (const std::exception& e) {

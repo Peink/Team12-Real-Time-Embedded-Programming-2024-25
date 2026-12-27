@@ -31,6 +31,8 @@ std::array<gpiod_line, 32> lines{};
 struct Observation { int key; long long us; };
 std::vector<Observation> responses;
 std::vector<long long> scans;
+// Distinguish slow host sleeps from time spent inside device callbacks.
+std::vector<long long> simulatedWaits;
 Clock::time_point origin;
 int count = 25, period = 200000;
 constexpr int hold = 100000;
@@ -97,6 +99,8 @@ int gpiod_line_event_wait(gpiod_line* line, const timespec* timeout) {
   }
   std::this_thread::sleep_for(std::chrono::seconds(timeout->tv_sec) +
                               std::chrono::nanoseconds(timeout->tv_nsec));
+  if (trace && line->pin == 24 && t >= 0 && t < release(count))
+    simulatedWaits.push_back(nowUs() - t);
   return 0;
 }
 int gpiod_line_event_read(gpiod_line*, gpiod_line_event* event) {
@@ -122,11 +126,20 @@ int main(int argc, char** argv) {
   std::ofstream csv(argv[1]);
   if (!csv) return 2;
 #ifdef _WIN32
-  timeBeginPeriod(1);
+  // Windows host emulation only. Request timer precision for this process.
+#ifdef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+  PROCESS_POWER_THROTTLING_STATE policy{PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+      PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
+  if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling,
+                             &policy, sizeof(policy)))
+    std::cerr << "Process timer policy unavailable. Check mock_wait_p99_ms.\n";
+#endif
+  if (timeBeginPeriod(1) != TIMERR_NOERROR) return 2;
 #endif
   for (unsigned i = 0; i < lines.size(); ++i) lines[i].pin = i;
   responses.reserve(count * 2);
   if (trace) scans.reserve(static_cast<std::size_t>(count) * ms / 4);
+  if (trace) simulatedWaits.reserve(scans.capacity());
   std::vector<std::shared_ptr<lcy::mutexNode>> nodes;
   auto echo = std::make_shared<dataEchoImpl>();
   auto keyboard = std::make_shared<dataKeyBoardImpl>("");
@@ -180,6 +193,8 @@ int main(int argc, char** argv) {
     gaps.push_back(gap);
     csv << "scan," << i << ",," << scans[i] << ',' << gap << ",\n";
   }
+  for (std::size_t i = 0; i < simulatedWaits.size(); ++i)
+    csv << "mock_wait," << i << ",,," << simulatedWaits[i] << ",\n";
   csv.close();
   std::cout << std::fixed << std::setprecision(3) << "REPLAY file=" << argv[1]
             << " inputs=" << count << " period_ms=" << ms << " missed=" << missed
@@ -190,6 +205,7 @@ int main(int argc, char** argv) {
             << " max_ms=" << percentile(latency, 100)
             << " scan_p99_ms=" << percentile(gaps, 99)
             << " scan_max_ms=" << percentile(gaps, 100)
+            << " mock_wait_p99_ms=" << percentile(simulatedWaits, 99)
             << " gaps_over_25ms=" << stalls << " process_cpu_pct=" << utilization << '\n';
   return !csv || unexpected || latency.empty() ? 1 : 0;
 }

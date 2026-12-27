@@ -80,6 +80,7 @@ jobs:
           for round in 1 2 3 4 5; do
             order="before after"
             if (( round % 2 == 0 )); then order="after before"; fi
+            mutex/build/arm/bench/replay_before "measurements/no_trace_${round}.csv" 25 200 0
             for version in $order; do
               mutex/build/arm/bench/replay_"$version" "measurements/${version}_${round}.csv" 25 200
             done
@@ -94,12 +95,20 @@ jobs:
             if (( round % 2 == 0 )); then order="vision control"; fi
             for version in $order; do
               if [[ $version == vision ]]; then
-                "$face/face_model_test" "${yunet[0]}" "${sface[0]}" 36 &
+                marker="$RUNNER_TEMP/face-load-$round"
+                "$face/face_model_test" "${yunet[0]}" "${sface[0]}" "$marker" &
                 worker=$!
-                sleep 0.5
+                for attempt in {1..200}; do
+                  if [[ -s "$marker.ready" ]]; then break; fi
+                  sleep 0.05
+                done
+                test -s "$marker.ready"
               fi
               mutex/build/arm/bench/replay_after "measurements/${version}_${round}.csv" 25 200
-              if [[ $version == vision ]]; then wait "$worker"; fi
+              if [[ $version == vision ]]; then
+                touch "$marker.done"
+                wait "$worker"
+              fi
             done
           done
       - uses: actions/upload-artifact@v6
