@@ -7,15 +7,10 @@
 
 #include "zmq.h"
 #include "zmq.hpp"
-#define LEN 2048
 #define IP_ADDR "192.168.143.8"
 
-static char ip_port[LEN] = {0};
-
-void ZmqSubscriber::Init(char* port) {
-  memset(ip_port, 0, LEN);
-  sprintf(ip_port, "tcp://%s:%s", IP_ADDR, port);
-  socket_.connect(ip_port);
+void ZmqSubscriber::Init(const char* port) {
+  socket_.connect(std::string("tcp://") + IP_ADDR + ":" + port);
   socket_.setsockopt(ZMQ_SUBSCRIBE, "", 0);
 }
 

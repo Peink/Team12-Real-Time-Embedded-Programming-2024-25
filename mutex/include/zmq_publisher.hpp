@@ -9,7 +9,7 @@ class ZmqPublisher {
  public:
   ZmqPublisher() = default;
   ~ZmqPublisher() = default;
-  void onInit(char* port);
+  void onInit(const char* port);
   void read(char* data, int size);
   void write(const char* data, int size);
 

@@ -31,7 +31,7 @@ class fingerEventInterFace
   fingerEventInterFace();
   ~fingerEventInterFace() = default;
 
- void hasEvent(dataFingerImpl::serial_with_params_event &e) override;
+  void hasEvent(dataFingerImpl::serial_with_params_event &e) override;
 
   void deviceCheck(void);
 
@@ -48,8 +48,6 @@ class fingerEventInterFace
   void (*UartSendData_)(const char *data, uint16_t data_len) = nullptr;
 
  private:
-  void showMenu();  // Display command menu
-
   u8 PS_GetImage(void);  // Capture fingerprint image
 
   u8 PS_GenChar(u8 BufferID);  // Generate fingerprint feature
@@ -85,8 +83,6 @@ class fingerEventInterFace
   u8 PS_HandShake(u32 *PS_Addr);  // Handshake with AS608 module
 
   const char *EnsureMessage(u8 ensure);  // Interpret confirmation code
-
-  void ShowErrMessage(u8 ensure);  // Display error message
 
   u8 finger_num = 0;
 };

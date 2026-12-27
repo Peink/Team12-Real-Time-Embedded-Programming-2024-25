@@ -1,0 +1,49 @@
+name: C++ build and tests
+
+on:
+  push:
+    branches: [main, 'fix/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Run portable C++17 tests before installing device dependencies
+        run: make -C mutex test
+      - name: Install development packages
+        run: |
+          sudo apt-get update
+          sudo make -C mutex depends
+      - name: Build the Linux device modules and run CTest
+        run: |
+          make -C mutex arm
+          ctest --test-dir mutex/build/arm --output-on-failure
+      - name: Check staged installation without starting hardware
+        run: |
+          make -C mutex install PREFIX="$RUNNER_TEMP/stage"
+          test -x "$RUNNER_TEMP/stage/bin/mutex"
+          ldd "$RUNNER_TEMP/stage/bin/mutex" > "$RUNNER_TEMP/links.txt"
+          cat "$RUNNER_TEMP/links.txt"
+          if grep -F 'not found' "$RUNNER_TEMP/links.txt"; then exit 1; fi
+          for module in serial finger echo keyBoard camera; do
+            grep -F "lib$module.so => $RUNNER_TEMP/stage/" "$RUNNER_TEMP/links.txt"
+          done
+      - name: Build the Qt viewer out of tree
+        run: |
+          mkdir -p "$RUNNER_TEMP/viewer"
+          cd "$RUNNER_TEMP/viewer"
+          qmake "$GITHUB_WORKSPACE/aiView/aiView.pro"
+          make -j2

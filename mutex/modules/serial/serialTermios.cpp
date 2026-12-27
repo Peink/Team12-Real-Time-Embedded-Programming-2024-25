@@ -21,11 +21,13 @@ bool SerialTermios::serialOpen() {
     return true;
   } else {
     printf("serial configure failed\r\n");
+    serialClose();
     return false;
   }
 }
 
 void SerialTermios::serialClose() {
+  isOpen_ = false;
   if (fd_ >= 0) {
     close(fd_);
     fd_ = -1;
@@ -52,14 +54,13 @@ bool SerialTermios::configurePort() {
   cfsetispeed(&tty, baudrate_b_);
 
   tty.c_cflag = (tty.c_cflag & ~CSIZE) | CS8;  // 8-bit chars
-  tty.c_iflag &= ~IGNBRK;                      // disable break processing
+  // Binary replies may contain CR, LF, high bits and XON/XOFF bytes.
+  tty.c_iflag = 0;
   tty.c_lflag = 0;                             // no signaling chars, no echo,
                                                // no canonical processing
   tty.c_oflag = 0;                             // no remapping, no delays
   tty.c_cc[VMIN] = 0;                          // read doesn't block
   tty.c_cc[VTIME] = 1;                         // 0.1 seconds read timeout
-
-  tty.c_iflag &= ~(IXON | IXOFF | IXANY);  // shut off xon/xoff ctrl
 
   tty.c_cflag |= (CLOCAL | CREAD);    // ignore modem controls,
                                       // enable reading

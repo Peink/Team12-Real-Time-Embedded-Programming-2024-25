@@ -4,7 +4,7 @@
 
 class ZmqSubscriber {
  public:
-  void Init(char* port);
+  void Init(const char* port);
   size_t Read(void* data);
 
  public:

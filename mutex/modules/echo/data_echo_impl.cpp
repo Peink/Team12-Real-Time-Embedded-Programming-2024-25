@@ -6,7 +6,7 @@ static uint8_t distance = 0;
 static dataEchoImpl *dataEchoImpl_ = nullptr;
 static bool echo_trig_flag = false;
 static bool echo_end_flag = false;
-static uint16_t distance_count = 0 //add the uint16 because the single echo may has false alarm
+static uint16_t distance_count = 0;
 
 dataEchoImpl::dataEchoImpl() { dataEchoImpl_ = this; }
 // Stop the echo check thread loop
@@ -14,10 +14,7 @@ dataEchoImpl::~dataEchoImpl() { echoDataCheckFlag_ = false; }
 
 
 void dataEchoImpl::onInit() {
-  int ret;
-
-  char *chipname = CHIP_NAME;
-  chip = gpiod_chip_open_by_name(chipname);
+  chip = gpiod_chip_open_by_name(CHIP_NAME);
   if (!chip) {
     printf("Open chip failed\n");
     return;

@@ -6,14 +6,6 @@
 #include "shm.hpp"
 #include "zmq_publisher.hpp"
 
-#define FILE_BUF 65536
-
-#ifdef USE_ARM
-#define DEV_NAME "DEV_ARM"
-#else
-#define DEV_NAME "DEV_X86"
-#endif
-
 dataCameraImpl::dataCameraImpl() {}
 
 dataCameraImpl::~dataCameraImpl() { cameraDataFlag_ = false; }
@@ -42,7 +34,6 @@ void dataCameraImpl::hasEventCallback(lcy::mutex_event_with_param& e) {
   }
 }
 
-#ifdef USE_ARM
 void dataCameraImpl::toChar(cv::Mat* out_mat_) {
   // cv::Mat* rgb_frame = &vis_.out_mat;
   cv::Mat* rgb_frame = out_mat_;
@@ -67,7 +58,6 @@ void dataCameraImpl::toChar(cv::Mat* out_mat_) {
     }
   }
 }
-#endif
 
 #define SENDDATALEN 480 * 640 * 3 * 2 + sizeof(uint16_t)
 static char sendData[SENDDATALEN] = {0};
@@ -77,7 +67,6 @@ void dataCameraImpl::cameraDataRun_() {
   camera_.startCapturing();
   while (cameraDataFlag_) {
     if (camera_.readFrame()) {
-#ifdef USE_ARM
       ImgRgbData_.clear();
       cv::Mat init_mat = camera_.getRgbMat();
       toChar(&init_mat);
@@ -87,7 +76,6 @@ void dataCameraImpl::cameraDataRun_() {
              ImgRgbData_.size());
       data_deBugView_interface_.write(sendData, SENDDATALEN);
       numss++;
-#endif
     }
     usleep(5 * 1000);
   }

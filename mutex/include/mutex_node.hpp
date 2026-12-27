@@ -1,9 +1,8 @@
 #ifndef _MUTEX_NODE_H_
 #define _MUTEX_NODE_H_
 
-#include <error.h>
-#include <gpiod.h>
-
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -55,8 +54,8 @@ class mutexNode {
 
   void eventLoop(mutex_event_with_param& e) {
     if (nodeCallbackInterfaceList != nullptr) {
-      for (int i = 0; i < nodeCallbackInterfaceList->size(); i++) {
-        nodeCallbackInterfaceList->at(i)->hasEventCallback(e);
+      for (const auto& node : *nodeCallbackInterfaceList) {
+        node->hasEventCallback(e);
       }
     }
   }

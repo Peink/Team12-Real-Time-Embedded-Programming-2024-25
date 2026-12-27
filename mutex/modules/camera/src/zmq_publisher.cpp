@@ -7,14 +7,8 @@
 
 #include "zmq.hpp"
 
-#define LEN 64
-
-static char ip_port[LEN] = {0};
-
-void ZmqPublisher::onInit(char* port) {
-  memset(ip_port, 0, LEN);
-  sprintf(ip_port, "tcp://*:%s", port);
-  socket_.bind(ip_port);
+void ZmqPublisher::onInit(const char* port) {
+  socket_.bind(std::string("tcp://*:") + port);
 }
 
 void ZmqPublisher::read(char* data, int size) {}

@@ -30,3 +30,6 @@
 *.exe
 *.out
 *.app
+
+/mutex/build/
+/aiView/build/

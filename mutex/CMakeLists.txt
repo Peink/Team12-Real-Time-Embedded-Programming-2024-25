@@ -1,33 +1,44 @@
 cmake_minimum_required(VERSION 3.16)
-
-### --------------------------------------------------------------------
-### Project information
-### --------------------------------------------------------------------
-set(PROJECT_NAME mutex)
-project(${PROJECT_NAME} CXX)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-### --------------------------------------------------------------------
-### Set arm platform macro
-### --------------------------------------------------------------------
-
-set(BUILD_PLATFORM arm)
-
-include_directories(
-    ${CMAKE_SOURCE_DIR}/include/
-    ${CMAKE_SOURCE_DIR}/
-    ${CMAKE_BINARY_DIR}/
-    /usr/include/opencv4
-)
-
-link_directories(
-    ${CMAKE_SOURCE_DIR}/lib/
-)
+project(mutex LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
-add_definitions(-Wall -Wno-class-memaccess)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-### --------------------------------------------------------------------
-### Import modules
-### --------------------------------------------------------------------
-add_subdirectory(${CMAKE_SOURCE_DIR}/modules/)
+option(BUILD_DEVICE "Build the Linux smart lock and its device modules" ON)
+include(CTest)
 
+if(BUILD_DEVICE)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "The device needs Linux. Use -DBUILD_DEVICE=OFF for portable tests.")
+    endif()
+    include(GNUInstallDirs)
+    find_package(Threads REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GPIOD REQUIRED IMPORTED_TARGET libgpiod>=1.0 libgpiod<2)
+    pkg_check_modules(ZMQ REQUIRED IMPORTED_TARGET libzmq)
+    find_path(CPPZMQ_INCLUDE_DIR zmq.hpp HINTS ${ZMQ_INCLUDE_DIRS})
+    if(NOT CPPZMQ_INCLUDE_DIR)
+        message(FATAL_ERROR "Missing zmq.hpp. Install the cppzmq development headers.")
+    endif()
+    find_package(OpenCV 4 REQUIRED COMPONENTS core imgproc imgcodecs)
+    add_subdirectory(modules)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(dispatch_test tests/dispatch_test.cpp)
+    target_include_directories(dispatch_test PRIVATE include)
+    add_test(NAME dispatch COMMAND dispatch_test)
+
+    add_executable(fingerprint_test tests/fingerprint_test.cpp)
+    target_include_directories(fingerprint_test PRIVATE modules/finger)
+    add_test(NAME fingerprint COMMAND fingerprint_test)
+
+    if(BUILD_DEVICE)
+        add_executable(serial_test tests/serial_test.cpp)
+        target_link_libraries(serial_test PRIVATE serial)
+        add_test(NAME serial_binary COMMAND serial_test)
+        set_tests_properties(serial_binary PROPERTIES TIMEOUT 5)
+    endif()
+endif()

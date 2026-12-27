@@ -98,14 +98,13 @@ A multi-factor authentication smart lock system combining **Live video streaming
 ## 📦 System Architecture
 ![image](https://github.com/Peink/Team12-Real-Time-Embedded-Programming-2024-25/blob/b53808e9a5147778e73d4eec3dc0ec9753393fea/Project%20Ducument/pic/%E5%9B%BE%E7%89%871.png)
 
-The core framework utilizes **dynamic library loading** to implement overall functionality in a modular and scalable way.  
-All modules inherit from the `mutexNode` base class, including:
+The executable links four shared libraries whose nodes derive from
+`mutexNode`. The fingerprint library also links a serial transport library.
 
 - `keyboard` — Key detection and password handling module  
 - `Echo` — Ultrasonic sensor and buzzer management module  
 - `finger` — Fingerprint recognition module  
 - `camera` — Camera capture and monitoring module  
-- `serial` — Serial communication module
 
 ---
 
@@ -130,43 +129,73 @@ Once data is captured, the `eventLoop` method of `mutexNode` is called, which se
 - The data from `camera`  communicates with `aiView` compiled by QT through the "Publish-Subscribe" model of the zmq multithreaded network library, generating `aiView_Data`, to show video stream or capture image in certain cage.
 ---
 
-## 🛠️ Download & Installation
+## Build and test
 
-```bash
-git clone https://github.com/Peink/Team12-Real-Time-Embedded-Programming-2024-25.git
+The device software and automated tests use C++17. Run the commands below
+from the repository root after cloning. The Qt viewer is a separate program.
 
-sudo make depends     # Download dependencies  
-sudo make arm         # Compile for ARM architecture  
-sudo make install     # Install the compiled binaries  
-sudo make run         # Run the main system
+### Portable tests
+
+A C++17 compiler and CMake 3.16+ are enough to exercise event dispatch and
+fingerprint verification with simulated replies. No GPIO, serial device,
+camera, audio playback, or stored credentials are used.
+
+```sh
+cmake -S mutex -B mutex/build/tests -DBUILD_DEVICE=OFF -DBUILD_TESTING=ON
+cmake --build mutex/build/tests
+(cd mutex/build/tests && ctest --output-on-failure)
 ```
 
-> ⚠️ `aiView` must be started manually:  
-> Navigate to `~/aiView/build/` and run `./aiView.exe`
+On Linux, `make -C mutex test` runs the same steps.
 
----
+### Linux device build
 
-## ❌ Uninstallation
+Use a Linux distribution with libgpiod **1.x**, OpenCV 4, ZeroMQ and the
+cppzmq headers. The kernel interfaces are Linux-specific. The `arm` target
+keeps the original command name and uses the native compiler. Build on a
+Raspberry Pi for an ARM binary. An x86-64 build checks compilation and
+linking but cannot validate the Pi peripherals.
 
-```bash
-sudo make clean       # Remove all build files
+```sh
+sudo apt-get update
+sudo make -C mutex depends
+make -C mutex arm
+(cd mutex/build/arm && ctest --output-on-failure)
+make -C mutex install PREFIX="$PWD/mutex/build/stage"
 ```
 
----
+Only the package installation needs elevated permissions. The final command
+stages the executable in `bin/` and the five shared libraries under
+`lib*/team12-mutex/` within the selected prefix. Linux tests add a binary
+serial loopback using a pseudo-terminal. Neither building nor testing starts
+the lock. Use `JOBS=1` on a memory-constrained board, or `BUILD_TYPE=Debug`
+for a debug build. `make -C mutex clean` removes the arm and test build
+directories. It leaves staged or installed files intact.
 
-## 🚀 Features
+### Qt viewer on Linux
 
-- **Lock-free architecture** — No thread mutex, enabling safe concurrency  
+With the Qt 5 development packages installed by the dependency step, build
+in a separate directory to regenerate Qt sources and the Makefile.
 
-- **Real-time video surveillance & anti-intrusion alerts**  
+```sh
+mkdir -p aiView/build
+(cd aiView/build && qmake ../aiView.pro && make -j2)
+```
 
-- **Modular, decoupled build & runtime framework** — Easy to scale and maintain 
+The viewer executable is `aiView/build/aiView`. Before a bench test, check
+the host in `aiView/zmq_subscriber.cpp` and ports 5557 and 5558.
 
-- **Dynamic library system** — Enables hot-swappable updates and simplified integration  
+### Hardware checks before running
 
-- **Audio set intergration** —  providing convenient feedback
+Use a test rig with the correct GPIO wiring, camera at `/dev/video0` and
+fingerprint reader at `/dev/ttyUSB0`. Check the paths for `audio/`,
+`password.txt` and `fingerNum.txt` under `HOME_PREFIX` in
+`mutex/include/mutex_node.hpp`. Provision the device separately. Installation
+does not copy credentials or initialize the fingerprint sensor.
+The existing delete command clears **all** templates on the sensor.
+Only on a prepared bench, `make -C mutex run` starts the local build.
+The portable tests and Linux build do not certify the system for access control.
 
----
 ## ⌚️ The Project Plan
 
 **04.21.2025-The project work schedule (after feedback)**

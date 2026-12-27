@@ -1,26 +1,9 @@
-PROJECT_DIR=`pwd`
+.PHONY: all arm test depends install run clean
 
-### --------------------------------------------------------------------
-### Build project
-### --------------------------------------------------------------------
-default:
-	
-arm:
-	@./build.sh arm
-### --------------------------------------------------------------------
-### Download project dependency
-### --------------------------------------------------------------------	
-depends:
-	@./build.sh depends
+all: arm
 
-install:
-	@./build.sh install
+arm test depends install run:
+	bash ./build.sh $@
 
-run:
-	@./build.sh run
-
-### --------------------------------------------------------------------
-### Clean build
-### --------------------------------------------------------------------	
 clean:
-	@rm -rf $(PROJECT_DIR)/build
+	$(RM) -r -- build/arm build/tests

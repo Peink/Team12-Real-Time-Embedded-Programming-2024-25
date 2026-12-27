@@ -32,10 +32,8 @@ class dataCameraImpl : public lcy::mutexNode {
   ZmqPublisher data_deBugView_interface_;
   ZmqPublisher order_interface_;
 
-#ifdef USE_ARM
   void toChar(cv::Mat* out_mat_);
   std::string ImgRgbData_;
-#endif
 };
 
 #endif

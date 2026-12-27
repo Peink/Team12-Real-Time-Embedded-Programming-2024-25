@@ -108,7 +108,7 @@ class dataKeyBoardImpl : public lcy::mutexNode {
   std::vector<gpio_t> gpio_c = {c1, c2, c3, c4};
   std::vector<gpio_t> gpio_r = {r1, r2, r3, r4};
 
-  char *chipname = CHIP_NAME;
+  const char *chipname = CHIP_NAME;
 
   void setOutputHight(gpiod_chip *chip, gpio_t *gpio_);
   void setEventListen(gpiod_chip *chip, gpio_t *gpio_);
