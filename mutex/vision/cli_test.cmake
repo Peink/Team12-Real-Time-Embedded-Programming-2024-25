@@ -15,3 +15,13 @@ execute_process(COMMAND "${CLI}" compare "${YUNET}" "${SFACE}" nan blank.pgm bla
 if(NOT rc EQUAL 2)
     message(FATAL_ERROR "Non-finite threshold accepted")
 endif()
+execute_process(COMMAND "${CLI}" calibrate "${YUNET}" "${SFACE}" pairs.tsv
+                RESULT_VARIABLE rc OUTPUT_VARIABLE output ERROR_QUIET)
+if(NOT rc EQUAL 3 OR NOT output MATCHES "same_acquisition_failure count=1 denominator=1")
+    message(FATAL_ERROR "Calibration must report insufficient scored pairs")
+endif()
+execute_process(COMMAND "${CLI}" evaluate-quality "${YUNET}" "${SFACE}" 0.5 pairs.tsv
+                RESULT_VARIABLE rc OUTPUT_VARIABLE output)
+if(NOT rc EQUAL 3 OR NOT output MATCHES "pairs=2 scored=0")
+    message(FATAL_ERROR "Unusable samples passed quality screening")
+endif()

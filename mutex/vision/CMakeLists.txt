@@ -4,7 +4,7 @@ find_package(OpenCV 4.5.4 REQUIRED COMPONENTS core imgproc imgcodecs objdetect d
 option(TEAM12_FACE_VIEW "Build the standalone local Qt 5.15 face preview" ON)
 option(TEAM12_FETCH_MODELS "Download pinned test weights from OpenCV Zoo" OFF)
 set(TEAM12_MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/models" CACHE PATH "Private local ONNX directory")
-add_library(face_pipeline STATIC vision.cpp)
+add_library(face_pipeline STATIC vision.cpp live.cpp)
 target_include_directories(face_pipeline PUBLIC ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(face_pipeline PUBLIC ${OpenCV_LIBS})
 add_executable(team12_face_verify offline.cpp)
@@ -63,6 +63,20 @@ resolve_weight("models/face_recognition_sface/face_recognition_sface_2021dec.onn
         "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79" sface)
 
 if(BUILD_TESTING)
+    add_executable(face_session_test session_test.cpp)
+    add_test(NAME face_session COMMAND face_session_test)
+    add_executable(face_quality_test quality_test.cpp)
+    target_link_libraries(face_quality_test PRIVATE face_pipeline)
+    add_test(NAME face_quality COMMAND face_quality_test)
+    if(sface)
+        add_test(NAME face_live_features COMMAND face_quality_test "${sface}")
+        set_tests_properties(face_live_features PROPERTIES TIMEOUT 30)
+    endif()
+    if(yunet AND TEAM12_FACE_VIEW)
+        add_test(NAME face_view COMMAND team12_face_view "${yunet}" --self-test)
+        set_tests_properties(face_view PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
     add_executable(face_scoring_test scoring_test.cpp)
     add_test(NAME face_scoring COMMAND face_scoring_test)
     add_executable(face_model_test model_test.cpp)
@@ -75,8 +89,11 @@ if(BUILD_TESTING)
             "-DYUNET=${yunet}" "-DSFACE=${sface}" -P
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_test.cmake")
         if(TEAM12_FACE_VIEW)
-            add_test(NAME face_view COMMAND team12_face_view "${yunet}" --self-test)
-            set_tests_properties(face_view PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE
+            add_test(NAME face_live_cli COMMAND ${CMAKE_COMMAND}
+                "-DVIEW=$<TARGET_FILE:team12_face_view>"
+                "-DYUNET=${yunet}" "-DSFACE=${sface}" -P
+                "${CMAKE_CURRENT_SOURCE_DIR}/live_cli_test.cmake")
+            set_tests_properties(face_live_cli PROPERTIES TIMEOUT 45
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         endif()
     else()

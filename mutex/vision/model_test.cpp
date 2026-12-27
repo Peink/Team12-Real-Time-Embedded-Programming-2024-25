@@ -1,5 +1,5 @@
 // Synthetic, deterministic model checks. No reader, camera or biometric corpus.
-#include "vision.hpp"
+#include "live.hpp"
 
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
@@ -38,11 +38,42 @@ void checkFeatures(const std::string& model) {
     throw std::runtime_error("SFace feature consistency check failed");
 }
 
-void profile(team12::vision::Detector& detector, int frames, const std::string& marker) {
+// Simulated workload only. YuNet processes a moving shape. The independent
+// SFace input has known synthetic landmarks, so a blank detection cannot
+// silently skip the expensive forward pass.
+class SyntheticComparison {
+ public:
+  explicit SyntheticComparison(const std::string& weights)
+      : texture_(112, 112, CV_8UC3),
+        landmarks_((cv::Mat_<float>(1,15) <<
+            8,8,96,96,38,52,74,52,56,72,42,92,70,92,1)) {
+    cv::RNG rng(991);
+    rng.fill(texture_, cv::RNG::UNIFORM, 0, 255);
+    session_ = std::make_unique<team12::vision::LiveSession>(
+        weights, texture_, landmarks_, 0.5, 120s);
+  }
+  void run() {
+    const auto response = session_->inspect(texture_, landmarks_, {Clock::now(), ++id_, true});
+    using team12::vision::Verdict;
+    if (response.verdict != Verdict::Collecting && response.verdict != Verdict::Match)
+      throw std::runtime_error("Synthetic comparison workload failed");
+  }
+ private:
+  cv::Mat texture_, landmarks_;
+  std::unique_ptr<team12::vision::LiveSession> session_;
+  std::uint64_t id_ = 0;
+};
+
+void profile(team12::vision::Detector& detector, int frames, const std::string& marker,
+             SyntheticComparison* comparison = nullptr) {
   const bool paced = !marker.empty();
   cv::Mat image(480, 640, CV_8UC3, cv::Scalar(25, 30, 40));
   std::vector<double> elapsed;
-  for (int i = 0; i < 5; ++i) detector.boxes(image);
+  std::vector<double> recognition;
+  for (int i = 0; i < 5; ++i) {
+    detector.boxes(image);
+    if (comparison) comparison->run();
+  }
   const auto start = Clock::now();
   const auto cpuStart = std::clock();
   auto next = start;
@@ -62,6 +93,12 @@ void profile(team12::vision::Detector& detector, int frames, const std::string& 
     const auto begin = Clock::now();
     next = begin + 200ms;
     detector.boxes(image);
+    if (comparison) {
+      const auto detected = Clock::now();
+      comparison->run();
+      recognition.push_back(std::chrono::duration<double, std::milli>(
+          Clock::now() - detected).count());
+    }
     const auto duration = Clock::now() - begin;
     if (duration >= 500ms) ++stale;
     elapsed.push_back(std::chrono::duration<double, std::milli>(duration).count());
@@ -79,7 +116,12 @@ void profile(team12::vision::Detector& detector, int frames, const std::string& 
   const double cpu = 100. * (std::clock() - cpuStart) / CLOCKS_PER_SEC / seconds;
   std::sort(elapsed.begin(), elapsed.end());
   auto p = [&](int percentile) { return elapsed[(frames * percentile + 99) / 100 - 1]; };
-  std::cout << "YUNET synthetic frames=" << frames << " paced=" << paced
+  if (comparison) {
+    std::sort(recognition.begin(), recognition.end());
+    std::cout << "SFACE synthetic comparisons=" << recognition.size()
+              << " p95_ms=" << recognition[(recognition.size() * 95 + 99) / 100 - 1] << '\n';
+  }
+  std::cout << (comparison ? "YUNET_SFACE" : "YUNET") << " synthetic frames=" << frames << " paced=" << paced
             << " p50_ms=" << p(50) << " p95_ms=" << p(95) << " p99_ms=" << p(99)
             << " stale=" << stale << " inference_per_s=" << frames / seconds
             << " model_cpu_pct=" << cpu << " elapsed_s=" << seconds << '\n';
@@ -87,16 +129,19 @@ void profile(team12::vision::Detector& detector, int frames, const std::string& 
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc != 3 && argc != 4) return 2;
+  const bool full = argc == 5 && std::string(argv[4]) == "--with-sface";
+  if (argc != 3 && argc != 4 && !full) return 2;
   cv::setNumThreads(1);
   team12::vision::Detector detector(argv[1]);
   const cv::Mat blank(480, 640, CV_8UC3, cv::Scalar::all(0));
   if (!detector.boxes(blank).empty() || !detector.boxes({}).empty()) return 1;
-  if (argc == 4) {
+  if (argc >= 4) {
     const std::string marker = argv[3];
     if (marker.empty() || std::filesystem::exists(marker + ".ready") ||
         std::filesystem::exists(marker + ".done")) return 2;
-    profile(detector, 300, marker);
+    std::unique_ptr<SyntheticComparison> comparison;
+    if (full) comparison = std::make_unique<SyntheticComparison>(argv[2]);
+    profile(detector, 300, marker, comparison.get());
   } else {
     team12::vision::Verifier verifier(argv[1], argv[2]);
     if (verifier.compare(blank, blank).has_value()) return 1;

@@ -236,7 +236,10 @@ per-event data, serial measurements and the limits of hardware-free tests.
 
 ### Optional OpenCV features
 
-See [local face preview and offline verification](mutex/vision/README.md).
+See [local face preview, opt-in live 1:1 comparison and offline calibration](mutex/vision/README.md).
+Live mode requires a local reference, an explicit threshold and five quality
+frames from one track. It expires automatically. It cannot establish liveness
+or authorize physical access.
 These C++17 tools are disabled by default and run separately. Neither tool
 has a control connection to the lock. No identity data or weights are bundled.
 

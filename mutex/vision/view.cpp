@@ -1,10 +1,12 @@
-#include "vision.hpp"
+#include "live.hpp"
 #include "video_packet.hpp"
 
 #include <zmq.hpp>
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/core/utils/logger.hpp>
 
 #include <QApplication>
 #include <QFileInfo>
@@ -16,7 +18,14 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <charconv>
+#include <locale>
+#include <memory>
+#include <sstream>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -33,29 +42,60 @@
 namespace {
 using namespace std::chrono_literals;
 using namespace team12::video;
-using Clock = std::chrono::steady_clock;
-using Detector = team12::vision::Detector;
+using namespace team12::vision;
 constexpr char kEndpoint[] = "tcp://127.0.0.1:5557";
-constexpr auto kPeriod = 200ms;
-constexpr auto kExpiry = 500ms;
+
+// One writer per counter or timing buffer. Read only after both workers join.
+struct InferenceTimes {
+  std::array<double, 256> values{};
+  std::size_t count = 0;
+  void add(double value) { values[count++ % values.size()] = value; }
+  double percentile(std::size_t p) const {
+    auto sorted = values;
+    const auto n = std::min(count, values.size());
+    if (!n) return -1;
+    std::sort(sorted.begin(), sorted.begin() + n);
+    return sorted[(n * p + 99) / 100 - 1];
+  }
+};
 
 // Sequence numbers are for display only. Keeping a result and its original
 // image together avoids stale boxes, even across uint16_t rollover.
 struct Sample {
-  Clock::time_point received;
+  FrameStamp stamp;
   zmq::message_t packet;
 };
 
 struct Result {
-  Clock::time_point received;
+  FrameStamp stamp;
   std::uint16_t sequence;
   QImage image;
   std::vector<cv::Rect> faces;
+  std::optional<Feedback> feedback;
+  double inferenceMs;
+  int periodMs;
 };
 
 class Pipeline {
  public:
-  explicit Pipeline(Detector& detector) : detector_(detector) {}
+  Pipeline(Detector& detector, LiveSession* session)
+      : detector_(detector), session_(session) {}
+  void report() const {
+    std::cout << "received=" << received_ << " malformed=" << malformed_
+              << " slot_overwrites=" << overwritten_
+              << " expired_rx=" << expiredRx_ << " expired_worker=" << expiredWorker_
+              << " result_overwrites=" << resultOverwrites_
+              << " inferred=" << times_.count << " throttled=" << throttled_
+              << " dequeue_to_rx_samples=" << transfer_.count
+              << " dequeue_to_rx_p95_ms=" << transfer_.percentile(95)
+              << " detection_p95_ms=" << detection_.percentile(95)
+              << " comparison_samples=" << verification_.count
+              << " comparison_p95_ms=" << verification_.percentile(95)
+              << " inference_last_256_p50_ms=" << times_.percentile(50)
+              << " p95_ms=" << times_.percentile(95)
+              << " p99_ms=" << times_.percentile(99) << '\n';
+  }
+  bool sawRejectedPackets() const { return malformed_ > 0 && expiredRx_ > 0; }
   ~Pipeline() { join(); }
 
   void start() {
@@ -107,12 +147,32 @@ class Pipeline {
         if (stopping_) return;
       }
       zmq::message_t packet;
-      if (!sub.recv(packet, zmq::recv_flags::none) || !validSize(packet.size()))
-        continue;
+      if (!sub.recv(packet, zmq::recv_flags::none)) continue;
       const auto received = Clock::now();
+      ++received_;
+      FrameView frame;
+      if (!decode(packet.data(), packet.size(), frame)) {
+        ++malformed_;
+        continue;
+      }
+      FrameStamp stamp{received, frame.sequence, false};
+      if (frame.timed()) {
+        // This process only accepts loopback. The clocks share a boot epoch.
+        const auto now = monotonicNs();
+        if (frame.capturedNs > now ||
+            now - frame.capturedNs >= static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(kExpiry).count())) {
+          ++expiredRx_;
+          continue;
+        }
+        transfer_.add((now - frame.capturedNs) / 1e6);
+        stamp = {Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+                     std::chrono::nanoseconds(frame.capturedNs))), frame.frameNumber, true};
+      }
       {
         std::lock_guard<std::mutex> guard(lock_);
-        latest_ = Sample{received, std::move(packet)};
+        if (latest_) ++overwritten_;
+        latest_ = Sample{stamp, std::move(packet)};
       }
       wake_.notify_one();
     }
@@ -121,38 +181,82 @@ class Pipeline {
   }
 
   void infer() try {
+    Pace pace;
     auto next = Clock::now();
     for (;;) {
+      // Clean up the claimed reference even if the camera goes silent.
       std::unique_lock<std::mutex> guard(lock_);
-      wake_.wait(guard, [&] { return stopping_ || latest_.has_value(); });
-      if (wake_.wait_until(guard, next, [&] { return stopping_; })) return;
+      if (stopping_) return;
+      if (!latest_) {
+        guard.unlock();
+        if (session_) session_->tick(Clock::now());
+        guard.lock();
+        wake_.wait_for(guard, 50ms, [&] { return stopping_ || latest_; });
+        continue;
+      }
+      if (Clock::now() < next) {
+        wake_.wait_until(guard, std::min(next, Clock::now() + 50ms),
+                         [&] { return stopping_; });
+        continue;
+      }
       auto sample = std::move(*latest_);
       latest_.reset();
       guard.unlock();
 
       const auto now = Clock::now();
-      if (now - sample.received >= kExpiry) continue;
+      if (now - sample.stamp.source >= kExpiry) {
+        ++expiredWorker_;
+        if (session_) session_->reset();
+        continue;
+      }
       FrameView frame;
       if (!decode(sample.packet.data(), sample.packet.size(), frame)) continue;
-      next = now + kPeriod;
       QImage image(kWidth, kHeight, QImage::Format_RGB888);
       if (image.isNull() || image.bytesPerLine() != kStride)
         throw std::runtime_error("Cannot allocate RGB888 frame");
       std::memcpy(image.bits(), frame.rgb, kPixels);
       cv::Mat rgb(kHeight, kWidth, CV_8UC3, image.bits(), kStride), bgr;
       cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);
-      auto faces = detector_.boxes(bgr);
-      if (Clock::now() - sample.received >= kExpiry) continue;
+      const auto detectStart = Clock::now();
+      const auto detected = detector_.faces(bgr);
+      detection_.add(std::chrono::duration<double, std::milli>(Clock::now() - detectStart).count());
+      auto faces = boxesFrom(bgr, detected);
+      std::optional<Feedback> feedback;
+      if (session_ && session_->active()) {
+        const auto compareStart = Clock::now();
+        feedback = session_->inspect(bgr, detected, sample.stamp);
+        if (feedback->quality == Quality::Usable && feedback->collected > 0)
+          verification_.add(std::chrono::duration<double, std::milli>(
+              Clock::now() - compareStart).count());
+      }
+      const auto end = Clock::now();
+      const auto elapsed = std::chrono::duration<double, std::milli>(end - now).count();
+      times_.add(elapsed);
+      pace.record(end - now);
+      next = now + pace.period();
+      if (pace.period() > 200ms) ++throttled_;
+      if (end - sample.stamp.source >= kExpiry) {
+        ++expiredWorker_;
+        if (session_) session_->reset();
+        continue;
+      }
       guard.lock();
       if (stopping_) return;
-      result_ = Result{sample.received, frame.sequence, std::move(image),
-                       std::move(faces)};
+      if (result_) ++resultOverwrites_;
+      result_ = Result{sample.stamp, frame.sequence, std::move(image),
+                       std::move(faces), feedback, elapsed,
+                       static_cast<int>(pace.period().count())};
     }
   } catch (...) {
     fail();
   }
 
   Detector& detector_;
+  LiveSession* session_;
+  InferenceTimes times_, transfer_, detection_, verification_;
+  std::uint64_t received_ = 0, overwritten_ = 0;
+  std::atomic<std::uint64_t> malformed_{0}, expiredRx_{0};
+  std::uint64_t expiredWorker_ = 0, resultOverwrites_ = 0, throttled_ = 0;
   std::mutex lock_;
   std::condition_variable wake_;
   bool stopping_ = false;
@@ -164,19 +268,25 @@ class Pipeline {
 
 class Viewer : public QWidget {
  public:
-  Viewer() {
-    setWindowTitle("Team 12 | Local face detection");
+  explicit Viewer(const LiveSession* session) {
+    if (session) deadline_ = session->deadline();
+    setWindowTitle("Team 12 | Local face preview");
     auto* layout = new QVBoxLayout(this);
     image_.setFixedSize(kWidth, kHeight);
     image_.setAlignment(Qt::AlignCenter);
     layout->addWidget(&image_);
     layout->addWidget(&metrics_);
+    layout->addWidget(&status_);
+    metrics_.setWordWrap(true);
+    metrics_.setFixedWidth(kWidth);
     clearFrame();
   }
 
   void showResult(std::optional<Result> result) {
     const auto now = Clock::now();
-    if (!result || now - result->received >= kExpiry) {
+    if (deadline_ && now >= *deadline_) status_.setText("Verification expired | Detection only");
+    if (!result || now - result->stamp.source >= kExpiry) {
+      if (result) ++expiredGui_;
       if (sequence_ && now - received_ >= kExpiry) clearFrame();
       return;
     }
@@ -193,11 +303,12 @@ class Viewer : public QWidget {
     }
     painter.end();
     const auto shown = Clock::now();
-    if (shown - result->received >= kExpiry) {
+    if (shown - result->stamp.source >= kExpiry) {
+      ++expiredGui_;
       clearFrame();
       return;
     }
-    received_ = result->received;
+    received_ = result->stamp.source;
     sequence_ = result->sequence;
     image_.setPixmap(pixmap);
     while (!times_.empty() && shown - times_.front() > 2s) times_.pop_front();
@@ -206,11 +317,41 @@ class Viewer : public QWidget {
     const auto fps = seconds > 0 ? (times_.size() - 1) / seconds : 0.0;
     const auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(
         shown - received_).count();
-    metrics_.setText(QString("Faces %1   |   Local latency %2 ms   |   %3 FPS   |   Frame %4")
-                         .arg(count).arg(static_cast<qlonglong>(delay))
-                         .arg(fps, 0, 'f', 1).arg(*sequence_));
+    (result->stamp.timed ? dequeueToUi_ : receiveToUi_).add(
+        std::chrono::duration<double, std::milli>(shown - received_).count());
+    ++displayed_;
+    metrics_.setText(QString("Faces %1   |   %2 %3 ms   |   %4 FPS   |   Frame %5\n"
+                             "Processing %6 ms   |   Limit %7 Hz")
+                         .arg(count).arg(result->stamp.timed ? "From dequeue" : "From receipt")
+                         .arg(static_cast<qlonglong>(delay)).arg(fps, 0, 'f', 1)
+                         .arg(*sequence_).arg(result->inferenceMs, 0, 'f', 1)
+                         .arg(1000.0 / result->periodMs, 0, 'f', 1));
+    if (!deadline_) return;
+    const auto& feedback = result->feedback;
+    if (shown >= *deadline_ || !feedback || feedback->verdict == Verdict::Expired) {
+      status_.setText("Verification expired | Detection only");
+      return;
+    }
+    QString state;
+    switch (feedback->verdict) {
+      case Verdict::Match: state = "Match"; break;
+      case Verdict::NoMatch: state = "No match"; break;
+      case Verdict::Collecting:
+        state = QString("Checking %1/5").arg(feedback->collected);
+        break;
+      case Verdict::Rejected: state = QString("Paused: %1").arg(reason(feedback->quality)); break;
+      case Verdict::Expired: break;
+    }
+    const auto left = std::chrono::ceil<std::chrono::seconds>(*deadline_ - shown).count();
+    status_.setText(QString("Local 1:1 | %1 | %2 s left | No lock control")
+                        .arg(state).arg(static_cast<qlonglong>(left)));
   }
 
+  void report() const {
+    std::cout << "displayed=" << displayed_ << " expired_gui=" << expiredGui_
+              << " dequeue_to_ui_p95_ms=" << dequeueToUi_.percentile(95)
+              << " receive_to_ui_p95_ms=" << receiveToUi_.percentile(95) << '\n';
+  }
   bool waiting() const { return !sequence_; }
 
   bool displays(std::uint16_t sequence, QColor color) const {
@@ -223,11 +364,17 @@ class Viewer : public QWidget {
   void clearFrame() {
     sequence_.reset();
     times_.clear();
+    if (!deadline_) status_.setText("Detection only");
+    else if (Clock::now() >= *deadline_) status_.setText("Verification expired | Detection only");
+    else status_.setText("Local 1:1 | Waiting for a fresh frame | No lock control");
     image_.setText("Waiting for a fresh local camera frame");
     metrics_.setText("Faces unavailable   |   Local latency unavailable   |   0 FPS");
   }
 
-  QLabel image_, metrics_;
+  QLabel image_, metrics_, status_;
+  InferenceTimes dequeueToUi_, receiveToUi_;
+  std::optional<Clock::time_point> deadline_;
+  std::uint64_t displayed_ = 0, expiredGui_ = 0;
   std::optional<std::uint16_t> sequence_;
   Clock::time_point received_{};
   std::deque<Clock::time_point> times_;
@@ -247,25 +394,38 @@ class Loopback {
     if (Clock::now() - started_ > 15s)
       throw std::runtime_error("Timed out waiting for loopback inference or expiry");
     if (phase_ == 0 && window.displays(65535, Qt::red)) phase_ = 1;
-    if (phase_ == 1 && window.displays(0, Qt::blue)) {
-      phase_ = 2;
+    if (phase_ == 1 && window.displays(0, Qt::blue)) phase_ = 2;
+    if (phase_ == 2 && window.displays(1, Qt::green)) {
+      phase_ = 3;
       lastSend_ = Clock::now();
     }
-    if (phase_ == 2) {
-      publisher_.send(zmq::buffer("bad", 3), zmq::send_flags::dontwait);
+    if (phase_ == 3) {
+      // A valid but old packet must neither replace nor refresh the last result.
+      const auto old = monotonicNs() - 600000000ULL;
+      if (!encodeTimed(packet_.data(), kTimedSize, 2, old, rgb_.data(), rgb_.size()))
+        throw std::runtime_error("Cannot encode expired frame");
+      if (sendMalformed_)
+        publisher_.send(zmq::buffer("bad", 3), zmq::send_flags::dontwait);
+      else
+        publisher_.send(zmq::buffer(packet_.data(), kTimedSize), zmq::send_flags::dontwait);
+      sendMalformed_ = !sendMalformed_;
+      if (window.displays(2, Qt::green))
+        throw std::runtime_error("Displayed an expired packet");
       return window.waiting() && Clock::now() - lastSend_ > kExpiry;
     }
-    const auto size = phase_ == 0 ? kLegacySize : kCompactSize;
+    const auto size = phase_ == 0 ? kLegacySize : phase_ == 1 ? kCompactSize : kTimedSize;
     if (phase_ != prepared_) {
       for (std::size_t i = 0; i < kPixels; i += 3) {
         rgb_[i] = phase_ == 0 ? 255 : 0;
-        rgb_[i + 2] = phase_ == 0 ? 0 : 255;
+        rgb_[i + 1] = phase_ == 2 ? 255 : 0;
+        rgb_[i + 2] = phase_ == 1 ? 255 : 0;
       }
-      if (!encode(packet_.data(), size, phase_ == 0 ? 65535 : 0,
-                  rgb_.data(), rgb_.size()))
-        throw std::runtime_error("Cannot construct loopback packet");
       prepared_ = phase_;
     }
+    const bool encoded = phase_ == 2
+        ? encodeTimed(packet_.data(), size, 1, monotonicNs(), rgb_.data(), rgb_.size())
+        : encode(packet_.data(), size, phase_ == 0 ? 65535 : 0, rgb_.data(), rgb_.size());
+    if (!encoded) throw std::runtime_error("Cannot construct loopback packet");
     publisher_.send(zmq::buffer(packet_.data(), size), zmq::send_flags::dontwait);
     return false;
   }
@@ -275,25 +435,26 @@ class Loopback {
   zmq::socket_t publisher_{context_, zmq::socket_type::pub};
   std::vector<std::uint8_t> rgb_, packet_;
   int phase_ = 0, prepared_ = -1;
+  bool sendMalformed_ = false;
   Clock::time_point started_ = Clock::now(), lastSend_{};
 };
 
-int run(QApplication& app, Detector& detector, bool test) {
+int run(QApplication& app, Detector& detector, LiveSession* session, bool test) {
   std::optional<Loopback> mock;
   if (test) mock.emplace();
-  Pipeline pipeline(detector);
-  Viewer viewer;
+  Pipeline pipeline(detector, session);
+  Viewer viewer(session);
   QTimer refresh;
   bool passed = false;
   QObject::connect(&refresh, &QTimer::timeout, &viewer, [&] {
     try {
       viewer.showResult(pipeline.take());
-      if (mock && mock->step(viewer)) {
+      if (mock && mock->step(viewer) && pipeline.sawRejectedPackets()) {
         passed = true;
         app.quit();
       }
-    } catch (const std::exception& problem) {
-      std::cerr << "Face view failed: " << problem.what() << '\n';
+    } catch (const std::exception&) {
+      std::cerr << "Face view failed during capture or inference.\n";
       app.exit(1);
     } catch (...) {
       std::cerr << "Face view failed with an unknown error\n";
@@ -310,38 +471,87 @@ int run(QApplication& app, Detector& detector, bool test) {
   const int status = app.exec();
   const auto shutdown = Clock::now();
   pipeline.join();
+  pipeline.report();
+  viewer.report();
   if (!test || status != 0) return status;
-  if (!passed || Clock::now() - shutdown > 1s) {
+  if (!passed || !pipeline.sawRejectedPackets() || Clock::now() - shutdown > 1s) {
     std::cerr << "Loopback or shutdown check failed\n";
     return 1;
   }
-  std::cout << "Model inference, legacy/compact loopback, frame rollover, "
+  std::cout << "Model inference, legacy/compact/timed loopback, frame rollover, "
                "expiry and idle shutdown passed\n";
   return 0;
 }
 }  // namespace
 
+namespace {
+bool inputFile(const char* name) {
+  const auto text = QString::fromLocal8Bit(name);
+  if (text.isEmpty() || text.contains("://") || text.startsWith("//") ||
+      text.startsWith("\\\\")) return false;
+  const QFileInfo file(text);
+  return file.isFile() && file.isReadable() && file.size() > 0;
+}
+
+bool parseThreshold(const char* value, double& threshold) {
+  std::istringstream stream(value);
+  stream.imbue(std::locale::classic());
+  return (stream >> std::noskipws >> threshold) && stream.eof() &&
+         evaluation::validCosine(threshold) && threshold > 0;
+}
+
+int usage() {
+  std::cerr << "Usage: team12_face_view YUNET.onnx [--self-test]\n"
+               "       team12_face_view YUNET.onnx --verify SFACE.onnx REFERENCE "
+               "COSINE_THRESHOLD [--session-seconds 1..300]\n"
+               "Verification requires a local, consented reference and a threshold in (0,1].\n";
+  return 2;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
   const bool test = argc == 3 && std::string(argv[2]) == "--self-test";
-  if ((argc != 2 && !test) || std::string(argv[1]) == "--self-test") {
-    std::cerr << "Usage: team12_face_view YUNET.onnx [--self-test]\n";
-    return 2;
+  const bool verify = (argc == 6 || argc == 8) && std::string(argv[2]) == "--verify";
+  if (argc != 2 && !test && !verify) return usage();
+  double threshold = 0;
+  int seconds = 60;
+  if (verify && !parseThreshold(argv[5], threshold)) return usage();
+  if (argc == 8) {
+    const char* end = argv[7] + std::strlen(argv[7]);
+    const auto parsed = std::from_chars(argv[7], end, seconds);
+    if (std::string(argv[6]) != "--session-seconds" || parsed.ptr != end ||
+        parsed.ec != std::errc{} || seconds < 1 || seconds > 300) return usage();
   }
-  const QFileInfo model(QString::fromLocal8Bit(argv[1]));
-  if (!model.isFile() || !model.isReadable() || model.size() <= 0) {
-    std::cerr << "Missing, unreadable or empty YuNet model: " << argv[1] << '\n';
+  if (!inputFile(argv[1]) || (verify && (!inputFile(argv[3]) || !inputFile(argv[4])))) {
+    std::cerr << "Readable local model and requested reference files are required.\n";
     return 2;
   }
   try {
-    const std::string path(argv[1]);
+    cv::utils::logging::setLogLevel(cv::utils::logging::LOG_LEVEL_SILENT);
     cv::setNumThreads(1);
-    Detector detector(path);
+    Detector detector(argv[1]);
+    std::unique_ptr<LiveSession> session;
+    if (verify) {
+      const auto reference = cv::imread(argv[4], cv::IMREAD_COLOR);
+      if (reference.empty()) {
+        std::cerr << "Reference image could not be read.\n";
+        return 2;
+      }
+      const auto found = detector.faces(reference);
+      const auto quality = assess(reference, found);
+      if (quality != Quality::Usable) {
+        std::cerr << "Reference rejected: " << reason(quality) << '\n';
+        return 2;
+      }
+      session = std::make_unique<LiveSession>(argv[3], reference, found, threshold,
+                                              std::chrono::seconds(seconds));
+    }
     if (test && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
       qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
-    return run(app, detector, test);
-  } catch (const std::exception& error) {
-    std::cerr << "Cannot start face view: " << error.what() << '\n';
+    return run(app, detector, session.get(), test);
+  } catch (...) {
+    std::cerr << "Cannot start face preview. Check model compatibility and local endpoint.\n";
     return 1;
   }
 }

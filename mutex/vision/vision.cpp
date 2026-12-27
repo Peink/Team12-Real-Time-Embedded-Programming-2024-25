@@ -47,7 +47,10 @@ cv::Mat Detector::faces(const cv::Mat& bgr) {
 }
 
 std::vector<cv::Rect> Detector::boxes(const cv::Mat& bgr) {
-  const cv::Mat found = faces(bgr);
+  return boxesFrom(bgr, faces(bgr));
+}
+
+std::vector<cv::Rect> boxesFrom(const cv::Mat& bgr, const cv::Mat& found) {
   std::vector<cv::Rect> boxes;
   for (int i = 0; i < found.rows; ++i) {
     const auto box = bounds(bgr, found.ptr<float>(i));
@@ -56,32 +59,95 @@ std::vector<cv::Rect> Detector::boxes(const cv::Mat& bgr) {
   return boxes;
 }
 
-Verifier::Verifier(const std::string& yunet, const std::string& sface)
-    : detector_(yunet), recognizer_(cv::FaceRecognizerSF::create(sface, "")) {
+const char* reason(Quality quality) {
+  switch (quality) {
+    case Quality::Usable: return "usable";
+    case Quality::InvalidImage: return "invalid image";
+    case Quality::NoFace: return "no face";
+    case Quality::Multiple: return "multiple faces";
+    case Quality::Clipped: return "face outside frame";
+    case Quality::Small: return "move closer";
+    case Quality::Landmarks: return "check face position";
+    case Quality::Dark: return "too dark";
+    case Quality::Bright: return "too bright";
+    case Quality::Blurred: return "insufficient detail";
+    case Quality::InvalidFeature: return "feature unavailable";
+  }
+  return "unavailable";
+}
+
+Quality assess(const cv::Mat& image, const cv::Mat& found) {
+  if (image.empty() || image.type() != CV_8UC3 || image.dims != 2)
+    return Quality::InvalidImage;
+  if (found.empty()) return Quality::NoFace;
+  if (found.rows != 1) return Quality::Multiple;
+  if (found.type() != CV_32F || found.cols != 15 || !cv::checkRange(found))
+    return Quality::Landmarks;
+  const float* f = found.ptr<float>();
+  if (f[0] < 0 || f[1] < 0 || f[0] + f[2] > image.cols ||
+      f[1] + f[3] > image.rows) return Quality::Clipped;
+  if (f[2] < 80 || f[3] < 80) return Quality::Small;
+  for (int i = 4; i < 14; i += 2) {
+    if (f[i] < f[0] || f[i] >= f[0] + f[2] ||
+        f[i + 1] < f[1] || f[i + 1] >= f[1] + f[3]) return Quality::Landmarks;
+  }
+  if (f[6] - f[4] < 0.2f * f[2] || f[12] <= f[10] ||
+      f[9] <= std::min(f[5], f[7]) || f[9] >= std::max(f[11], f[13]))
+    return Quality::Landmarks;
+
+  // Normalize the crop size so the detail measure has a consistent scale.
+  cv::Mat crop, gray, edges;
+  cv::resize(image(bounds(image, f)), crop, {96, 96}, 0, 0, cv::INTER_AREA);
+  cv::cvtColor(crop, gray, cv::COLOR_BGR2GRAY);
+  const double light = cv::mean(gray)[0];
+  if (light < 40) return Quality::Dark;
+  if (light > 215) return Quality::Bright;
+  cv::Laplacian(gray, edges, CV_32F);
+  cv::Scalar mean, deviation;
+  cv::meanStdDev(edges, mean, deviation);
+  if (deviation[0] * deviation[0] < 40) return Quality::Blurred;
+  return Quality::Usable;
+}
+
+SFace::SFace(const std::string& model)
+    : recognizer_(cv::FaceRecognizerSF::create(model, "")) {
   if (!recognizer_) throw std::runtime_error("Face recognition model unavailable");
 }
 
-cv::Mat Verifier::extract(const cv::Mat& bgr) {
-  const auto found = detector_.faces(bgr);
-  if (found.rows != 1 || bounds(bgr, found.ptr<float>()).empty()) return {};
+Feature SFace::extract(const cv::Mat& bgr, const cv::Mat& found, bool filter) {
+  if (filter) {
+    const auto quality = assess(bgr, found);
+    if (quality != Quality::Usable) return {quality, {}};
+  }
+  if (found.rows != 1 || bounds(bgr, found.ptr<float>()).empty())
+    return {Quality::InvalidFeature, {}};
   cv::Mat aligned, feature;
   recognizer_->alignCrop(bgr, found.row(0), aligned);
-  if (aligned.empty()) return {};
+  if (aligned.empty()) return {Quality::InvalidFeature, {}};
   recognizer_->feature(aligned, feature);
   if (feature.empty() || !cv::checkRange(feature) || cv::norm(feature) <= 0)
-    return {};
-  // A subsequent forward pass can reuse the network output buffer.
-  return feature.clone();
+    return {Quality::InvalidFeature, {}};
+  return {Quality::Usable, feature.clone()};
 }
 
-std::optional<double> Verifier::compare(const cv::Mat& left, const cv::Mat& right) {
-  auto a = extract(left);
-  if (a.empty()) return std::nullopt;
-  auto b = extract(right);
-  if (b.empty()) return std::nullopt;
-  const double similarity = recognizer_->match(a, b, cv::FaceRecognizerSF::FR_COSINE);
+std::optional<double> SFace::score(const cv::Mat& a, const cv::Mat& b) {
+  if (a.empty() || b.empty()) return std::nullopt;
+  // Some OpenCV versions normalize inputs in place.
+  const double similarity = recognizer_->match(a.clone(), b.clone(),
+                                              cv::FaceRecognizerSF::FR_COSINE);
   if (!std::isfinite(similarity)) return std::nullopt;
   return std::clamp(similarity, -1., 1.);
+}
+
+Verifier::Verifier(const std::string& yunet, const std::string& sface)
+    : detector_(yunet), matcher_(sface) {}
+
+std::optional<double> Verifier::compare(const cv::Mat& left, const cv::Mat& right,
+                                        bool filter) {
+  const auto a = matcher_.extract(left, detector_.faces(left), filter);
+  if (a.values.empty()) return std::nullopt;
+  const auto b = matcher_.extract(right, detector_.faces(right), filter);
+  return matcher_.score(a.values, b.values);
 }
 
 }  // namespace team12::vision

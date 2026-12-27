@@ -26,8 +26,10 @@ void usage() {
   std::cerr << "Use only local samples you are authorized to compare.\n"
                "  compare  YUNET SFACE COSINE_THRESHOLD LEFT RIGHT\n"
                "  evaluate YUNET SFACE COSINE_THRESHOLD PAIRS.tsv\n"
-               "Threshold must be finite in [-1, 1]. A tie is a match.\n"
-               "TSV header: label\\tleft\\tright. Use same or different.\n"
+               "  evaluate-quality YUNET SFACE COSINE_THRESHOLD PAIRS.tsv\n"
+               "  calibrate YUNET SFACE PAIRS.tsv\n"
+               "Finite cosine threshold in [-1,1], or (0,1] for evaluate-quality. Ties match.\n"
+               "TSV header: label\tleft\tright. Use same or different.\n"
                "Relative image paths are resolved from the TSV directory.\n";
 }
 
@@ -90,13 +92,13 @@ cv::Mat readLocalImage(const fs::path& path) {
   }
 }
 
-Decision comparePair(Verifier& verifier, const fs::path& left,
-                     const fs::path& right, double threshold) {
+std::optional<double> scorePair(Verifier& verifier, const fs::path& left,
+                                const fs::path& right, bool quality) {
   const auto a = readLocalImage(left);
-  if (a.empty()) return Decision::AcquisitionFailed;
+  if (a.empty()) return std::nullopt;
   const auto b = readLocalImage(right);
-  if (b.empty()) return Decision::AcquisitionFailed;
-  return decide(verifier.compare(a, b), threshold);
+  if (b.empty()) return std::nullopt;
+  return verifier.compare(a, b, quality);
 }
 
 void report(const char* name, Rate rate) {
@@ -109,19 +111,23 @@ void report(const char* name, Rate rate) {
 
 int run(int argc, char** argv) {
   const std::string_view mode = argc > 1 ? argv[1] : "";
-  if ((mode != "compare" || argc != 7) && (mode != "evaluate" || argc != 6)) {
+  const bool sweep = mode == "calibrate";
+  const bool gated = mode == "evaluate-quality";
+  if ((mode != "compare" || argc != 7) && ((mode != "evaluate" && !gated) || argc != 6) &&
+      (!sweep || argc != 5)) {
     usage();
     return mode == "--help" && argc == 2 ? Success : InvalidInput;
   }
   double threshold = 0.0;
-  if (!parseThreshold(argv[4], threshold) || !localPath(argv[2]) ||
-      !localPath(argv[3]) || !localPath(argv[5]) ||
+  const char* input = argv[sweep ? 4 : 5];
+  if ((!sweep && !parseThreshold(argv[4], threshold)) || (gated && threshold <= 0) ||
+      !localPath(argv[2]) || !localPath(argv[3]) || !localPath(input) ||
       (mode == "compare" && !localPath(argv[6]))) {
     usage();
     return InvalidInput;
   }
   std::vector<Trial> trials;
-  if (mode == "evaluate" && !readTrials(argv[5], trials)) {
+  if (mode != "compare" && !readTrials(input, trials)) {
     std::cerr << "Unreadable, empty or invalid TSV manifest.\n";
     return InvalidInput;
   }
@@ -135,7 +141,7 @@ int run(int argc, char** argv) {
   const std::string yunetPath(argv[2]), sfacePath(argv[3]);
   Verifier verifier(yunetPath, sfacePath);
   if (mode == "compare") {
-    const auto decision = comparePair(verifier, argv[5], argv[6], threshold);
+    const auto decision = decide(scorePair(verifier, input, argv[6], false), threshold);
     if (decision == Decision::AcquisitionFailed) {
       std::cout << "decision=acquisition_failed\n";
       return NoScore;
@@ -145,9 +151,40 @@ int run(int argc, char** argv) {
     return matched ? Success : NoMatch;
   }
 
+  if (sweep) {
+    Sweep roc;
+    for (const auto& trial : trials)
+      roc.observe(trial.label, scorePair(verifier, trial.left, trial.right, true));
+    const auto& totals = roc.rows.front();
+    if (!totals.falseAccepts.denominator || !totals.falseRejects.denominator) {
+      report("same_acquisition_failure", totals.sameFailures);
+      report("different_acquisition_failure", totals.differentFailures);
+      std::cerr << "Calibration requires scored pairs in both classes.\n";
+      return NoScore;
+    }
+    if (const auto eer = roc.approximateEer())
+      std::cerr << "approximate_grid_eer=" << *eer << '\n';
+    else std::cerr << "approximate_grid_eer=NA\n";
+    std::cout << "threshold\tfpr\ttpr\tfrr\tfalse_accepts\tdifferent_scored\tfalse_rejects"
+                 "\tsame_scored\tsame_failed\tdifferent_failed\n";
+    std::cout << std::setprecision(12);
+    for (std::size_t i = 0; i < roc.rows.size(); ++i) {
+      const auto& row = roc.rows[i];
+      const auto& fa = row.falseAccepts;
+      const auto& fr = row.falseRejects;
+      std::cout << Sweep::threshold(i) << '\t' << *fa.fraction() << '\t'
+                << 1.0 - *fr.fraction() << '\t' << *fr.fraction() << '\t'
+                << fa.count << '\t' << fa.denominator << '\t'
+                << fr.count << '\t' << fr.denominator << '\t'
+                << row.sameFailures.count << '\t' << row.differentFailures.count << '\n';
+    }
+    return Success;
+  }
+
   Summary summary;
   for (const auto& trial : trials)
-    summary.observe(trial.label, comparePair(verifier, trial.left, trial.right, threshold));
+    summary.observe(trial.label, decide(scorePair(verifier, trial.left, trial.right, gated),
+                                        threshold));
   std::cout << std::setprecision(17) << "threshold=" << threshold
             << " pairs=" << trials.size() << " scored=" << summary.scored() << '\n';
   report("acquisition_failure", summary.acquisitionFailures());

@@ -1,9 +1,11 @@
-# Local face detection and offline pair verification
+# Local face preview and one-to-one verification
 
-Both applications use C++17. They are separate from the smart lock and
-never produce a door, enrollment or deletion event. The preview runs only
-when launched. It neither records faces nor performs identity matching.
-The existing camera publisher and alarm capture policy are unchanged.
+The standalone C++17 viewer starts in detection mode. It performs a local
+one-to-one comparison only when launched with an explicit reference,
+SFace model and threshold. No gallery search, enrollment, deletion, door
+control or automatic restart of verification is available. The viewer never
+writes images or face templates. The separate alarm capture application
+retains its existing policy.
 
 ## Build
 
@@ -24,8 +26,7 @@ and [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recogniti
 weights from OpenCV Zoo and verifies SHA-256 against the upstream LFS
 pointers. Review each model's license before distribution. To build without
 network access omit the fetch option and set `TEAM12_MODEL_DIR` to a
-directory with the corresponding verified files. Model tests require
-both weights. No weights, images or templates belong in Git.
+directory with the corresponding verified files. The full test suite requires both weights. No weights, images or templates belong in Git.
 
 | OpenCV | Detector filename |
 |---|---|
@@ -41,27 +42,103 @@ yn="$bin/models/face_detection_yunet_2022mar.onnx"
 sf="$bin/models/face_recognition_sface_2021dec.onnx"
 ```
 
-## Preview
+## Detection preview
 
-Run `"$bin/team12_face_view" "$yn"` on the same host as the video publisher.
-This subscriber consumes the latest packet on loopback port 5557. It
-does not open a second camera. It accepts either wire length, pairs every
-box with its source image and expires the result after 500 ms. The display
-reports faces, sequence, time since local receipt and recent preview FPS.
-That duration excludes capture and transport. Detection is capped at 5 Hz
-and uses one OpenCV thread. Old frames can be dropped. Stop the preview
-to remove its load. The lock does not depend on it.
+Run `"$bin/team12_face_view" "$yn"` on the camera publisher's host.
+Only the loopback subscriber at `tcp://127.0.0.1:5557` is used. The viewer
+never opens a camera. Both the compact and legacy RGB888 packets use the
+local receipt time for age. With `TEAM12_VIDEO_FORMAT=timed` on the publisher,
+the age starts at successful V4L2 dequeue on that same host and boot.
+Exposure time is outside this measurement. The display identifies the
+timing source and shows the original frame, its own boxes, count, frame
+sequence, processing time, observed preview FPS and current sampling limit.
 
-Use `QT_QPA_PLATFORM=offscreen "$bin/team12_face_view" "$yn" --self-test`
-only on an isolated host with a free port 5557. The test binds a synthetic
-loopback publisher before subscribing. It never falls back to a live stream.
+The receiver and worker each retain one pending item. Frames aged 500 ms or
+more are discarded. The display clears stale results on its 25 ms refresh.
+The normal limit is 5 Hz on one OpenCV thread. Two consecutive processing
+times of at least 180 ms lower the limit to 2.5 Hz. Five consecutive times
+at or below 140 ms restore 5 Hz. At shutdown the process prints aggregate
+counts of malformed packets, pending frames replaced, results replaced,
+expiry by stage and frames displayed. Processing p50, p95 and p99 cover
+the most recent 256 inference attempts or fewer. Separate p95 counters cover
+YuNet, successful comparison processing, timed dequeue to receiver, and
+delivery to the UI by clock source. Missing timing samples are reported
+as -1. UI delivery excludes physical display refresh. These counters cannot see
+packets dropped upstream or conflated inside ZeroMQ. The 50 ms receive
+timeout allows idle shutdown. An active inference finishes before exit.
 
-## Compare locally
+Run the following self-test only on an isolated host with port 5557 free.
+It binds its own publisher first and fails if the port is occupied. The
+test exercises synthetic colored images, both older formats, timed packets,
+sequence rollover, stale input and shutdown.
 
-Use only consented images, kept outside the checkout. Declare the claimed
-reference explicitly. No gallery search or automatic enrollment is provided.
-Select a finite cosine threshold in [-1, 1] on a separate calibration set
-and freeze it before the evaluation. There is no default acceptance threshold.
+```sh
+QT_QPA_PLATFORM=offscreen "$bin/team12_face_view" "$yn" --self-test
+```
+
+## Optional live comparison
+
+Use a consenting participant's local reference on a private display.
+Keep the file outside the checkout. Command arguments, including the
+reference path, may be visible in the shell history and process list.
+Choose a finite cosine threshold greater than zero and at most one.
+There is no default. Use the calibration procedure below before interpreting
+results. No scores, participant names or per-frame decisions are logged.
+
+```sh
+"$bin/team12_face_view" "$yn" --verify "$sf" "$reference" "$threshold" \
+  --session-seconds 60
+```
+
+A session lasts 60 seconds by default. An explicit limit must be an integer
+from 1 to 300 seconds. On expiry the UI returns to detection, clears the
+vote history and releases the reference and matcher. The worker checks the
+deadline even without incoming frames. Restart explicitly to begin a new
+session. A missing, unreadable or unusable reference stops startup.
+
+The reference and each probe must contain exactly one face, fully inside
+the frame, at least 80 pixels on each side, with five usable landmarks.
+The 96 × 96 grayscale crop must have mean brightness in [40, 215] and
+Laplacian variance of at least 40. These are starting heuristics for image
+quality. The UI explains which check failed. A rejected image, no face,
+multiple faces, a gap of at least 500 ms, a repeated or restarted frame
+sequence, or a change between timed and untimed packets clears accumulated
+evidence. The legacy 16-bit sequence may wrap normally.
+
+A new track starts when overlap with the prior face box falls below
+0.30 intersection over union, or when similarity to the first probe in
+the track falls below the selected threshold. Tracking is heuristic.
+A result needs five usable samples in one track. A match requires at
+least three of those five scores at or above the threshold. Each new
+sample replaces the oldest vote. The match is an on-screen experiment.
+The system does not test liveness or resist presentation attacks. Do not
+use this result for access control.
+
+## Calibrate and evaluate locally
+
+Use separate participants for calibration and held-out evaluation. For each
+participant use independent capture sessions for reference and probe.
+Create the TSV manifests described below. The following commands use the
+same per-image quality checks as live verification.
+
+```sh
+"$bin/team12_face_verify" calibrate "$yn" "$sf" "$calibration" > "$private_dir/roc.tsv"
+"$bin/team12_face_verify" evaluate-quality "$yn" "$sf" "$threshold" "$held_out"
+```
+
+The calibration table sweeps thresholds 0.01 through 1.00 in steps of
+0.01. It contains aggregate false-positive, true-positive and false-reject
+rates, both scored denominators and acquisition failures. Standard error
+reports the approximate equal error rate interpolated between grid points,
+or NA if the grid misses the crossover. Both classes need
+at least one scored pair. Select a threshold on the calibration set and
+freeze it before evaluating the holdout. These are pair-level rates.
+Measure whole-session outcomes independently before drawing conclusions
+about the five-sample rule.
+
+The original `compare` and `evaluate` commands preserve their single-face
+checks and finite [-1, 1] threshold range. They omit the new crop quality
+filters for compatibility.
 
 ```sh
 "$bin/team12_face_verify" compare "$yn" "$sf" "$threshold" "$reference" "$probe"
@@ -93,20 +170,26 @@ these ratios. Presentation attacks and liveness are outside this experiment.
 | 0 | Match or batch with at least one score |
 | 1 | Pair did not match |
 | 2 | Invalid arguments or invalid manifest |
-| 3 | Acquisition failed or batch with no scores |
+| 3 | Acquisition failed, no scored pairs or calibration missing a class |
 | 4 | Model or execution error |
 
 ## Interpreting the tests
 
-CI validates the two model forward paths using synthetic inputs, including
-landmark alignment on a deterministic texture. It checks that blank images
-do not become successful comparisons. This checks integration, not biometric
-accuracy. The paced workload repeats a synthetic moving rectangle while
+Tests cover the quality reasons, expiry, track changes, five-sample voting,
+threshold boundaries, overload recovery and ROC counts. With both models,
+CI exercises the SFace path with supplied landmarks on synthetic texture
+and a Qt loopback with YuNet on solid colors. It checks that blank images
+do not become successful comparisons. Biometric accuracy still requires
+independent consented samples. The paced workload repeats a synthetic moving
+rectangle while
 another process runs the real keyboard code with simulated GPIO. A readiness
 file after model warm-up gates replay. The load continues until the paired
 replay signals completion. Its CPU time is separate from the replay process.
 The reported inference rate uses the measured interval including pacing. Its
 latency excludes Qt rendering, video transport and a physical camera.
-Compare the paired control and vision CSVs on the same runner. For a board
+With `--with-sface` after the workload marker, a separate synthetic
+texture with supplied landmarks drives SFace each iteration, independent
+of the rectangle detection. Compare control, detection and dual-model
+CSVs on the same runner. For a board
 test also record full camera FPS, frame age, dropped detections, temperature,
 CPU and keyboard deadlines under the same video feed.
