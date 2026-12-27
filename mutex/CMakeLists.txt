@@ -55,7 +55,7 @@ if(BUILD_TESTING)
         add_executable(pin_store_test tests/pin_store_test.cpp modules/keyBoard/pin_store.cpp)
         target_include_directories(pin_store_test PRIVATE include)
         target_link_options(pin_store_test PRIVATE
-            -Wl,--wrap=write -Wl,--wrap=close -Wl,--wrap=fsync -Wl,--wrap=rename -Wl,--wrap=read)
+            -Wl,--wrap=write -Wl,--wrap=close -Wl,--wrap=fsync -Wl,--wrap=rename)
         add_test(NAME pin_store COMMAND pin_store_test)
     endif()
 

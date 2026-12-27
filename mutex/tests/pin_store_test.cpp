@@ -1,5 +1,6 @@
 #include "pin_store.hpp"
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -18,9 +19,11 @@ using keypad::SaveResult;
 
 enum class Fault {
   None, ShortWrite, ShortThenError, WriteError, FileSync, Close, Rename,
-  DirectorySync, Readback
+  DirectorySync, ReadbackClose
 };
-Fault fault = Fault::None;
+// The linker, not the compiler, redirects calls to the wrappers below.
+// Always reload their single-threaded state after invoking the store.
+volatile Fault fault = Fault::None;
 
 int failIo() {
   fault = Fault::None;
@@ -53,10 +56,11 @@ void checkStore(const fs::path& dir) {
   require(store.save(invalid) == SaveResult::Unchanged && store.load() == first,
           "Invalid PIN replaced the old file");
 
-  const auto trySave = [&](Fault inject, SaveResult expected, const Pin& onDisk) {
+  const auto trySave = [&](Fault inject, SaveResult expected, const Pin& onDisk,
+                           const char* operation) {
     fault = inject;
     const auto result = store.save(next);
-    require(fault == Fault::None, "Requested I/O fault was not triggered");
+    require(fault == Fault::None, operation);
     require(result == expected, "Wrong result for injected I/O fault");
     require(store.load() == onDisk, "Unexpected PIN after injected I/O fault");
     for (const auto& entry : fs::directory_iterator(dir)) {
@@ -64,15 +68,15 @@ void checkStore(const fs::path& dir) {
     }
   };
 
-  for (auto error : {Fault::ShortThenError, Fault::FileSync, Fault::Close,
-                     Fault::Rename}) {
-    trySave(error, SaveResult::Unchanged, first);
-  }
-  trySave(Fault::ShortWrite, SaveResult::Saved, next);
-  for (auto error : {Fault::DirectorySync, Fault::Readback}) {
-    require(store.save(first) == SaveResult::Saved, "Test reset failed");
-    trySave(error, SaveResult::Uncertain, next);
-  }
+  trySave(Fault::ShortThenError, SaveResult::Unchanged, first, "Missed write error");
+  trySave(Fault::FileSync, SaveResult::Unchanged, first, "Missed file sync");
+  trySave(Fault::Close, SaveResult::Unchanged, first, "Missed file close");
+  trySave(Fault::Rename, SaveResult::Unchanged, first, "Missed rename");
+  trySave(Fault::ShortWrite, SaveResult::Saved, next, "Missed short write");
+  require(store.save(first) == SaveResult::Saved, "Test reset failed");
+  trySave(Fault::DirectorySync, SaveResult::Uncertain, next, "Missed directory sync");
+  require(store.save(first) == SaveResult::Saved, "Test reset failed");
+  trySave(Fault::ReadbackClose, SaveResult::Uncertain, next, "Missed readback close");
 
   const auto link = dir / "link";
   fs::create_symlink(path, link);
@@ -97,7 +101,6 @@ void checkStore(const fs::path& dir) {
 // library uses the normal POSIX functions with no failure-injection code.
 extern "C" {
 ssize_t __real_write(int, const void*, size_t);
-ssize_t __real_read(int, void*, size_t);
 int __real_fsync(int);
 int __real_close(int);
 int __real_rename(const char*, const char*);
@@ -120,17 +123,24 @@ int __wrap_fsync(int fd) {
 }
 
 int __wrap_close(int fd) {
+  // Fortified builds may use a checked variant of read(). Inject failure at
+  // the end of load() instead, on the read-only regular file, never the
+  // read/write temporary file or the directory used during replacement.
+  bool fail = fault == Fault::Close;
+  if (fault == Fault::ReadbackClose) {
+    const int flags = ::fcntl(fd, F_GETFL);
+    struct stat info {};
+    fail = flags >= 0 && (flags & O_ACCMODE) == O_RDONLY &&
+           ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
+  }
   const int result = __real_close(fd);
-  return fault == Fault::Close ? failIo() : result;
+  return fail ? failIo() : result;
 }
 
 int __wrap_rename(const char* from, const char* to) {
   return fault == Fault::Rename ? failIo() : __real_rename(from, to);
 }
 
-ssize_t __wrap_read(int fd, void* data, size_t len) {
-  return fault == Fault::Readback ? failIo() : __real_read(fd, data, len);
-}
 }  // extern "C"
 
 int main() {
