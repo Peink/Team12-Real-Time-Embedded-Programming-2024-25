@@ -216,6 +216,12 @@ independently of keyboard startup. Rebuild all libraries and the viewer.
 See [the C++17 benchmark protocol](mutex/bench/README.md) for replay options,
 per-event data, serial measurements and the limits of hardware-free tests.
 
+### Optional OpenCV features
+
+See [local face preview and offline verification](mutex/vision/README.md).
+These C++17 tools are disabled by default and run separately. Neither tool
+has a control connection to the lock. No identity data or weights are bundled.
+
 ### Hardware checks before running
 
 Use a test rig with the correct GPIO wiring, camera at `/dev/video0` and

@@ -11,7 +11,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 option(BUILD_DEVICE "Build the Linux smart lock and its device modules" ON)
+option(TEAM12_BUILD_VISION "Build the optional standalone OpenCV applications" OFF)
 include(CTest)
+
+if(TEAM12_BUILD_VISION)
+    add_subdirectory(vision)
+endif()
 
 if(BUILD_DEVICE)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

@@ -33,3 +33,6 @@
 
 /mutex/build/
 /aiView/build/
+*.onnx
+/mutex/vision/private/
+*.pairs.tsv

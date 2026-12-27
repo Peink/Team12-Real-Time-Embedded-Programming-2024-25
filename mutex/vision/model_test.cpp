@@ -1,0 +1,86 @@
+// Synthetic, deterministic model checks. No reader, camera or biometric corpus.
+#include "vision.hpp"
+
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+void checkFeatures(const std::string& model) {
+  // Exercise the actual alignment, DNN and cosine matcher with known landmarks.
+  // This verifies plumbing only. The texture is not a real face.
+  const auto sf = cv::FaceRecognizerSF::create(model, "");
+  cv::Mat texture(112, 112, CV_8UC3);
+  cv::RNG rng(991);
+  rng.fill(texture, cv::RNG::UNIFORM, 0, 255);
+  const cv::Mat landmarks = (cv::Mat_<float>(1,15) <<
+      8,8,96,96,38,52,74,52,56,72,42,92,70,92,1);
+  cv::Mat crop, a, b;
+  sf->alignCrop(texture, landmarks, crop);
+  sf->feature(crop, a);
+  a = a.clone();
+  sf->feature(crop, b);
+  const auto score = sf->match(a, b, cv::FaceRecognizerSF::FR_COSINE);
+  if (a.empty() || !cv::checkRange(a) || !std::isfinite(score) ||
+      std::abs(1. - score) > 1e-4)
+    throw std::runtime_error("SFace feature consistency check failed");
+}
+
+void profile(team12::vision::Detector& detector, int frames, bool paced) {
+  cv::Mat image(480, 640, CV_8UC3, cv::Scalar(25, 30, 40));
+  std::vector<double> elapsed;
+  for (int i = 0; i < 5; ++i) detector.boxes(image);
+  const auto start = Clock::now();
+  auto next = start;
+  int stale = 0;
+  for (int i = 0; i < frames; ++i) {
+    if (paced) std::this_thread::sleep_until(next);
+    image.setTo(cv::Scalar(25, 30, 40));
+    cv::rectangle(image, {i % 400, 75, 150, 120}, {50, 170, 80}, -1);
+    const auto begin = Clock::now();
+    next = begin + 200ms;
+    detector.boxes(image);
+    const auto duration = Clock::now() - begin;
+    if (duration >= 500ms) ++stale;
+    elapsed.push_back(std::chrono::duration<double, std::milli>(duration).count());
+  }
+  const auto seconds = std::chrono::duration<double>(Clock::now() - start).count();
+  std::sort(elapsed.begin(), elapsed.end());
+  auto p = [&](int percentile) { return elapsed[(frames * percentile + 99) / 100 - 1]; };
+  std::cout << "YUNET synthetic frames=" << frames << " paced=" << paced
+            << " p50_ms=" << p(50) << " p95_ms=" << p(95) << " p99_ms=" << p(99)
+            << " stale=" << stale << " delivered_per_s="
+            << (frames - stale) / (seconds + (paced ? 0.2 : 0.0)) << '\n';
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  if (argc != 3 && argc != 4) return 2;
+  cv::setNumThreads(1);
+  team12::vision::Detector detector(argv[1]);
+  const cv::Mat blank(480, 640, CV_8UC3, cv::Scalar::all(0));
+  if (!detector.boxes(blank).empty() || !detector.boxes({}).empty()) return 1;
+  if (argc == 4) {
+    const int frames = std::stoi(argv[3]);
+    if (frames < 1 || frames > 100000) return 2;
+    profile(detector, frames, true);
+  } else {
+    team12::vision::Verifier verifier(argv[1], argv[2]);
+    if (verifier.compare(blank, blank).has_value()) return 1;
+    checkFeatures(argv[2]);
+    profile(detector, 100, false);
+  }
+  return 0;
+} catch (const std::exception& e) {
+  std::cerr << "Model test failed: " << e.what() << '\n';
+  return 1;
+}

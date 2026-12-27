@@ -2,7 +2,7 @@ name: C++ build and tests
 
 on:
   push:
-    branches: [main, 'fix/**']
+    branches: [main, 'fix/**', 'feat/opencv-face-detection']
   pull_request:
     branches: [main]
 
@@ -27,6 +27,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo make -C mutex depends
+      - name: Test optional OpenCV inference, offline scoring and Qt preview
+        run: |
+          cmake -S mutex -B mutex/build/face -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_DEVICE=OFF -DTEAM12_BUILD_VISION=ON -DTEAM12_FETCH_MODELS=ON
+          cmake --build mutex/build/face -j2
+          ctest --test-dir mutex/build/face -R '^face_' -V --no-tests=error
       - name: Build the Linux device modules and run CTest
         run: |
           make -C mutex arm
@@ -78,7 +84,25 @@ jobs:
               mutex/build/arm/bench/replay_"$version" "measurements/${version}_${round}.csv" 25 200
             done
           done
-      - uses: actions/upload-artifact@v4
+      - name: Compare key replay with and without a separate 5 Hz YuNet workload
+        run: |
+          face=mutex/build/face/vision
+          yunet=("$face"/models/face_detection_yunet_*.onnx)
+          sface=("$face"/models/face_recognition_sface_*.onnx)
+          for round in 1 2 3 4 5; do
+            order="control vision"
+            if (( round % 2 == 0 )); then order="vision control"; fi
+            for version in $order; do
+              if [[ $version == vision ]]; then
+                "$face/face_model_test" "${yunet[0]}" "${sface[0]}" 36 &
+                worker=$!
+                sleep 0.5
+              fi
+              mutex/build/arm/bench/replay_after "measurements/${version}_${round}.csv" 25 200
+              if [[ $version == vision ]]; then wait "$worker"; fi
+            done
+          done
+      - uses: actions/upload-artifact@v6
         with:
           name: replay-${{ matrix.runner }}
           path: measurements/*.csv
