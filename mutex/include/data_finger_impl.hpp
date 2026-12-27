@@ -32,11 +32,11 @@ class dataFingerImpl : public lcy::mutexNode {
     SERIAL_RECEIVE_EVENT = 0,
   } SERIAL_EVENT;
 
-  typedef struct {
+  struct serial_with_params_event {
     SERIAL_EVENT event_type;
     void* params;
     std::size_t size = 0;
-  } serial_with_params_event;
+  };
 
   class SerialEventCallbackInterface {
     /**

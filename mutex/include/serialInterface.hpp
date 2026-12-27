@@ -9,7 +9,7 @@
 class serialInterface {
  public:
   serialInterface();
-  ~serialInterface();
+  virtual ~serialInterface();
 
   virtual bool serialOpen();
   virtual void serialClose();

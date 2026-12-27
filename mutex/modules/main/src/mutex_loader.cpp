@@ -1,31 +1,35 @@
 #include "mutex_loader.hpp"
 
-#include <fcntl.h>
-#include <unistd.h>
-
-#include <iostream>
-#include <thread>
+#include <stdexcept>
 
 #include "mutex_node_factory.hpp"
 
 namespace lcy {
 
-std::vector<std::string> node_list = {"finger", "keyBoard", "echo", "camera"};
+mutexLoader::mutexLoader() = default;
 
-mutexLoader::mutexLoader() {}
-
-void mutexLoader::run() { createNode(); }
+void mutexLoader::run() {
+  if (node_objs_.empty()) createNode();
+}
 
 void mutexLoader::createNode() {
-  for (const auto& name : node_list) {
-    auto node = mutexNodeFactory::createNode(name.c_str());
-    if (node) {
-      printf("create success \r\n");
-      node->onInit();
-      node_objs_.push_back(node);
-      node->setNodeCallbackInterfaceList(&node_objs_);
-    }
-  }
+  auto finger = mutexNodeFactory::createNode("finger");
+  auto keyboard = mutexNodeFactory::createNode("keyBoard");
+  auto echo = mutexNodeFactory::createNode("echo");
+  auto camera = mutexNodeFactory::createNode("camera");
+  if (!finger || !keyboard || !echo || !camera)
+    throw std::runtime_error("Missing smart lock module");
+
+  // The keyboard consumes key feedback before Echo handles the same event.
+  // Bind the entire list before workers can broadcast, including nested events.
+  node_objs_ = {finger, keyboard, echo, camera};
+  for (const auto& node : node_objs_)
+    node->setNodeCallbackInterfaceList(&node_objs_);
+
+  finger->onInit();
+  camera->onInit();
+  echo->onInit();
+  keyboard->onInit();
 }
 
 }  // namespace lcy

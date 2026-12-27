@@ -11,7 +11,8 @@ target_link_libraries(finger PUBLIC device_headers PRIVATE serial)
 add_library(echo SHARED echo/data_echo_impl.cpp)
 target_link_libraries(echo PUBLIC device_headers PkgConfig::GPIOD)
 
-add_library(keyBoard SHARED keyBoard/data_keyboard_impl.cpp)
+add_library(keyBoard SHARED keyBoard/data_keyboard_impl.cpp
+            keyBoard/keypad_state.cpp keyBoard/pin_store.cpp)
 target_link_libraries(keyBoard PUBLIC device_headers PkgConfig::GPIOD)
 
 add_subdirectory(camera)

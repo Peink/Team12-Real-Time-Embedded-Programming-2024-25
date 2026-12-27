@@ -136,9 +136,10 @@ from the repository root after cloning. The Qt viewer is a separate program.
 
 ### Portable tests
 
-A C++17 compiler and CMake 3.16+ are enough to exercise event dispatch and
-fingerprint verification with simulated replies. No GPIO, serial device,
-camera, audio playback, or stored credentials are used.
+A C++17 compiler and CMake 3.16+ are enough to exercise event dispatch,
+startup order, simulated fingerprint replies, keypad state transitions and
+matrix debounce. Linux also runs storage fault tests in a temporary directory
+using a linker with GNU `--wrap` support. Tests use synthetic PINs only.
 
 ```sh
 cmake -S mutex -B mutex/build/tests -DBUILD_DEVICE=OFF -DBUILD_TESTING=ON
@@ -167,8 +168,10 @@ make -C mutex install PREFIX="$PWD/mutex/build/stage"
 Only the package installation needs elevated permissions. The final command
 stages the executable in `bin/` and the five shared libraries under
 `lib*/team12-mutex/` within the selected prefix. Linux tests add a binary
-serial loopback using a pseudo-terminal. Neither building nor testing starts
-the lock. Use `JOBS=1` on a memory-constrained board, or `BUILD_TYPE=Debug`
+serial loopback using a pseudo-terminal, simulated GPIO scans, warning pulses
+and keypad event routing. The tests never call the fingerprint hardware.
+Neither building nor testing starts the lock. Use `JOBS=1` on a
+memory-constrained board, or `BUILD_TYPE=Debug`
 for a debug build. `make -C mutex clean` removes the arm and test build
 directories. It leaves staged or installed files intact.
 
@@ -192,9 +195,50 @@ fingerprint reader at `/dev/ttyUSB0`. Check the paths for `audio/`,
 `password.txt` and `fingerNum.txt` under `HOME_PREFIX` in
 `mutex/include/mutex_node.hpp`. Provision the device separately. Installation
 does not copy credentials or initialize the fingerprint sensor.
-The existing delete command clears **all** templates on the sensor.
 Only on a prepared bench, `make -C mutex run` starts the local build.
 The portable tests and Linux build do not certify the system for access control.
+
+### Keypad and fingerprint management
+
+| Physical row | Left | Center left | Center right | Right |
+|---|---|---|---|---|
+| Top | 1 | 2 | 3 | Change PIN (12) |
+| Second | 4 | 5 | 6 | Enroll (13) |
+| Third | 7 | 8 | 9 | Erase **all** (14) |
+| Bottom | Confirm (10) | 0 | Cancel (11) | Verify fingerprint (15) |
+
+Numbers in parentheses are internal key codes. Press and release the
+corresponding function key once. Enter exactly six digits and press Confirm.
+Leading zeroes count. An incomplete or overlong entry cannot be accepted.
+Cancel, a conflicting key combination or 30 seconds of inactivity discards
+the current entry. Fingerprint verification is independent and clears any
+unfinished keypad operation. Enrollment requires the current PIN.
+
+**Erasing is irreversible.** Press Erase, enter the current PIN, then press
+Confirm. This only requests a warning. Wait for three short buzzer pulses,
+release all keys, then press and release Erase again within ten seconds of
+the last pulse to clear the entire sensor database. Any other recognized
+key cancels the erase authorization. The normal Confirm key cannot erase.
+If the buzzer cannot complete the warning, including when a distance alarm
+interrupts it, the request is cancelled. The code checks GPIO write results
+and cannot tell whether a disconnected buzzer actually sounded.
+
+The repository's empty `password.txt` is a placeholder. Provision a regular,
+non-symlink file at `HOME_PREFIX/password.txt` **outside the checkout** on the
+test device before startup. Use exactly six ASCII digits, with at most one
+LF or CRLF ending. Do not commit real credentials. Keep the directory private
+and writable by the process, and the PIN file readable only by its owner.
+This release retains the legacy plaintext format. Missing, unreadable or
+malformed configuration disables PIN verification and fingerprint management.
+After correcting configuration, restart the process.
+
+To change the PIN, press Change PIN and confirm the current PIN, then enter
+and confirm the new PIN twice. The application writes a private temporary file
+in the same directory, flushes it, renames it, syncs the directory and reads
+back the result. A pre-rename error leaves the original file in place.
+An uncertain post-rename result disables PIN operations until the file is
+checked and the process restarted. Use a local filesystem supporting directory
+sync and a single writer. Build all modules together before bench testing.
 
 ## ⌚️ The Project Plan
 

@@ -31,6 +31,16 @@ jobs:
         run: |
           make -C mutex arm
           ctest --test-dir mutex/build/arm --output-on-failure
+      - name: Check keypad and warning tests with ASan and UBSan
+        if: matrix.runner == 'ubuntu-24.04'
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          cmake -S mutex -B mutex/build/sanitize -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build mutex/build/sanitize -j2 --target keypad_test keypad_matrix_test \
+            pin_store_test keypad_adapter_test keypad_scan_test erase_warning_test
+          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning'
       - name: Check staged installation without starting hardware
         run: |
           make -C mutex install PREFIX="$RUNNER_TEMP/stage"

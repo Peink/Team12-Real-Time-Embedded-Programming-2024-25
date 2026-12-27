@@ -24,6 +24,7 @@ enum {
   ADD_FINGER_EVENT,
   VERIFICATION_FINGER_EVENT,
   DELETE_FINGER_EVENT,
+  ERASE_WARNING_EVENT,  // bool* response, true only after the warning succeeds
 };
 
 namespace lcy {
@@ -38,12 +39,13 @@ class mutex_event_with_param {
 
   int event_type;
   void* param;
+  bool keyFeedbackHandled = false;
 };
 
 class mutexNode {
  public:
   explicit mutexNode() = default;
-  ~mutexNode() = default;
+  virtual ~mutexNode() = default;
 
   virtual void onInit() = 0;
 

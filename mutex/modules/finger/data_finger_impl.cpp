@@ -51,7 +51,6 @@ void dataFingerImpl::hasEventCallback(lcy::mutex_event_with_param& e) {
         return;
       } else {
         int press_num = *(static_cast<int*>(e.param));
-        printf("finger receive press num : %d\r\n", press_num);
         if (press_num == VERIFICATION_NUM) {
           printf("please press finger\r\n");
           if (fingerPrint_.press_FR()) {

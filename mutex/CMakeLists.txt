@@ -35,6 +35,10 @@ if(BUILD_TESTING)
     target_include_directories(dispatch_test PRIVATE include)
     add_test(NAME dispatch COMMAND dispatch_test)
 
+    add_executable(loader_test tests/loader_test.cpp modules/main/src/mutex_loader.cpp)
+    target_include_directories(loader_test PRIVATE include modules/main/src)
+    add_test(NAME loader_order COMMAND loader_test)
+
     add_executable(fingerprint_test tests/fingerprint_test.cpp)
     target_include_directories(fingerprint_test PRIVATE modules/finger)
     add_test(NAME fingerprint COMMAND fingerprint_test)
@@ -60,5 +64,30 @@ if(BUILD_TESTING)
         target_link_libraries(serial_test PRIVATE serial)
         add_test(NAME serial_binary COMMAND serial_test)
         set_tests_properties(serial_binary PROPERTIES TIMEOUT 5)
+
+        # Compile the adapters directly so the tests can replace hardware I/O
+        # without adding test hooks to the shipping shared libraries.
+        add_executable(keypad_adapter_test tests/keypad_adapter_test.cpp
+            modules/keyBoard/data_keyboard_impl.cpp modules/keyBoard/keypad_state.cpp
+            modules/keyBoard/pin_store.cpp)
+        target_link_libraries(keypad_adapter_test PRIVATE device_headers PkgConfig::GPIOD)
+        target_link_options(keypad_adapter_test PRIVATE
+            -Wl,--wrap=system -Wl,--wrap=gpiod_chip_open_by_name)
+        add_test(NAME keypad_adapter COMMAND keypad_adapter_test)
+
+        add_executable(keypad_scan_test tests/keypad_scan_test.cpp
+            modules/keyBoard/data_keyboard_impl.cpp modules/keyBoard/keypad_state.cpp
+            modules/keyBoard/pin_store.cpp)
+        target_link_libraries(keypad_scan_test PRIVATE device_headers)
+        target_include_directories(keypad_scan_test PRIVATE ${GPIOD_INCLUDE_DIRS})
+        target_link_options(keypad_scan_test PRIVATE -Wl,--wrap=system)
+        add_test(NAME keypad_scan COMMAND keypad_scan_test)
+
+        add_executable(erase_warning_test tests/erase_warning_test.cpp
+            modules/echo/data_echo_impl.cpp)
+        target_link_libraries(erase_warning_test PRIVATE device_headers)
+        target_include_directories(erase_warning_test PRIVATE ${GPIOD_INCLUDE_DIRS})
+        add_test(NAME erase_warning COMMAND erase_warning_test)
+        set_tests_properties(keypad_adapter keypad_scan erase_warning PROPERTIES TIMEOUT 10)
     endif()
 endif()
