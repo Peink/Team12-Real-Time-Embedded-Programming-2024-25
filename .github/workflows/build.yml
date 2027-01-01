@@ -10,6 +10,40 @@ permissions:
   contents: read
 
 jobs:
+  mobile-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install browser test dependencies and build the simulated keypad
+        id: setup
+        run: |
+          python3 -m venv "$RUNNER_TEMP/viewer-env"
+          source "$RUNNER_TEMP/viewer-env/bin/activate"
+          python -m pip install -r mobile/requirements.txt playwright
+          python -m playwright install --with-deps chromium webkit
+          sudo apt-get install -y libgpiod-dev fonts-noto-cjk
+          g++ -std=c++17 -O3 -DNDEBUG -pthread -DTEAM12_HAS_STOP=1 -DTEAM12_WITH_TIMING=1 \
+            -Imutex/include mutex/bench/keypad_replay.cpp mutex/modules/keyBoard/data_keyboard_impl.cpp \
+            mutex/modules/keyBoard/keypad_state.cpp mutex/modules/keyBoard/pin_store.cpp \
+            mutex/modules/echo/data_echo_impl.cpp -o "$RUNNER_TEMP/replay"
+      - name: Test Chromium and compare keypad timing with and without a viewer
+        run: |
+          "$RUNNER_TEMP/viewer-env/bin/python" mobile/check_browser.py chromium \
+            --out browser-results --keypad-replay "$RUNNER_TEMP/replay"
+      - name: Test WebKit in a mobile viewport
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          "$RUNNER_TEMP/viewer-env/bin/python" mobile/check_browser.py webkit --out browser-results
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && hashFiles('browser-results/*.csv') != '' }}
+        with:
+          name: mobile-browser-results
+          path: browser-results/
+          if-no-files-found: error
+
   linux:
     strategy:
       fail-fast: false
@@ -23,6 +57,13 @@ jobs:
           persist-credentials: false
       - name: Run portable C++17 tests before installing device dependencies
         run: make -C mutex test
+      - name: Check the optional Wi-Fi viewer on loopback
+        working-directory: mobile
+        run: |
+          python3 -m venv "$RUNNER_TEMP/viewer-env"
+          python="$RUNNER_TEMP/viewer-env/bin/python"
+          "$python" -m pip install -r requirements.txt
+          "$python" -m unittest discover -v
       - name: Install development packages
         run: |
           sudo apt-get update

@@ -191,6 +191,17 @@ to the device address before a bench test. Video uses port 5557 and capture
 requests use 5558. Use Qt 5.15. Test the viewer without an external camera
 using `QT_QPA_PLATFORM=offscreen aiView/build/aiView --self-test`.
 
+### v3.2.0 mobile live view
+
+Open the door camera in a phone browser on the same private Wi-Fi.
+The optional [LAN viewer and setup guide](mobile/README.md) covers pairing,
+HTTPS, fullscreen viewing, JPEG downloads and the browser tests.
+Run it on the Pi alongside the existing lock. Keep the video publisher on
+loopback. Only the new HTTPS listener needs to be reachable by the phone.
+The viewer is read-only, has its own password, and never opens the camera
+or handles the lock PIN. The existing Qt and OpenCV viewers still work
+independently. The C++ build has no new dependency.
+
 ### v3.1.1 upgrade
 
 **Upgrade aiView before the device.** The RGB video formats are unchanged.

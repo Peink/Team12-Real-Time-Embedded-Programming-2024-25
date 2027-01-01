@@ -36,3 +36,12 @@
 *.onnx
 /mutex/vision/private/
 *.pairs.tsv
+
+# Optional LAN viewer. Its private configuration normally lives outside Git.
+/mobile/.venv/
+__pycache__/
+*.pyc
+**/viewer.json
+**/server.key
+**/server.pem
+**/viewer-ca.crt
