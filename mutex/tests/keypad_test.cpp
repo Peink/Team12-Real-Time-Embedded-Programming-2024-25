@@ -117,7 +117,7 @@ void navigation() {
     CHECK(keys.press(mode) == Action::RequestCurrent);
     CHECK(keys.press(confirm) == Action::Invalid);
     CHECK(keys.press(mode) == Action::RequestCurrent);
-    CHECK(keys.submit(replacement) == Action::Rejected);
+    CHECK(keys.submit(replacement) == Action::ManagementRejected);
     CHECK(keys.submit(current) == Action::Accepted);
     CHECK(keys.press(mode) == Action::RequestCurrent);
     keys.type(current.substr(0, 3));

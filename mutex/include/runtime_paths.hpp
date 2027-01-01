@@ -22,6 +22,14 @@ inline std::string fingerDevice() {
   return setting("TEAM12_FINGER_DEVICE", "/dev/ttyUSB0");
 }
 
+inline std::string alertSocket() {
+  // An explicitly empty override disables reporting.
+  if (const char* path = std::getenv("TEAM12_ALERT_SOCKET")) return path;
+  const auto home = setting("HOME", "");
+  if (home.empty() || home.front() != '/') return {};
+  return home + "/.config/team12-viewer/device.sock";
+}
+
 // libgpiod v1 open_by_name expects the chip basename. An invalid override
 // must not cause fallback to a different physical device.
 inline std::string gpioChipName() {

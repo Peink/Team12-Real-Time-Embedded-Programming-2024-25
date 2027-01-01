@@ -177,8 +177,15 @@ void dataKeyBoardImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
 
   switch (action) {
     case Action::None: break;
-    case Action::Accepted: playVideo("1.wav"); break;
-    case Action::Rejected: playVideo("2.wav"); break;
+    case Action::Accepted:
+      playVideo("1.wav");
+      reportUnlock(lcy::UnlockResult::PinAccepted);
+      break;
+    case Action::Rejected:
+      playVideo("2.wav");
+      reportUnlock(lcy::UnlockResult::PinRejected);
+      break;
+    case Action::ManagementRejected: playVideo("2.wav"); break;
     case Action::Cancelled: playVideo("3.wav"); break;
     case Action::RequestCurrent: playVideo("4.wav"); break;
     case Action::RequestNew: playVideo("5.wav"); break;

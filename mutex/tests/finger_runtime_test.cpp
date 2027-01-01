@@ -96,6 +96,7 @@ struct Fixture {
   Pty pty;
   std::mutex mutex;
   std::vector<std::string> sounds;
+  std::vector<lcy::UnlockResult> results;
   Clock::time_point completion{};
   dataFingerImpl node;
 
@@ -105,6 +106,10 @@ struct Fixture {
       std::lock_guard<std::mutex> lock(mutex);
       sounds.emplace_back(file);
       completion = Clock::now();
+    });
+    node.setUnlockSink([this](lcy::UnlockResult result) {
+      std::lock_guard<std::mutex> lock(mutex);
+      results.push_back(result);
     });
     node.onInit();
     node.onInit();
@@ -128,10 +133,13 @@ struct Fixture {
     node.hasEventCallback(event);
   }
 
-  Clock::time_point feedback(const std::vector<std::string>& expected) {
+  Clock::time_point feedback(const std::vector<std::string>& expected,
+                            const std::vector<lcy::UnlockResult>& events = {}) {
     std::lock_guard<std::mutex> lock(mutex);
     CHECK(sounds == expected);
     sounds.clear();
+    CHECK(results == events);
+    results.clear();
     return completion;
   }
 };
@@ -160,7 +168,7 @@ void protocol(const std::string& path) {
   f.pty.expect(search);
   f.pty.reply({9});  // Clean negative response keeps the session usable.
   f.wait(State::Ready);
-  f.feedback({"12.wav"});
+  f.feedback({"12.wav"}, {lcy::UnlockResult::FingerRejected});
   CHECK(!f.pty.readable(10));
 
   std::ofstream(path, std::ios::binary).put(0);
@@ -333,7 +341,7 @@ void measure(const std::string& path) {
     f.pty.expect(search);
     f.pty.reply(match);
     f.wait(State::Ready);
-    const auto done = f.feedback({"10.wav", "11.wav"});
+    const auto done = f.feedback({"10.wav", "11.wav"}, {lcy::UnlockResult::FingerAccepted});
     if (i >= 0) {
       latency.push_back(std::chrono::duration<double, std::micro>(done - start).count());
       callback.push_back(std::chrono::duration<double, std::micro>(returned - start).count());

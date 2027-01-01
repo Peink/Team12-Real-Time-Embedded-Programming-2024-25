@@ -52,19 +52,22 @@ def _jpeg(packet: memoryview, quality: int) -> bytes:
     return output.getvalue()
 
 
+def _validate_endpoint(endpoint: str) -> None:
+    # The server selects the local interface. Never accept arbitrary transports.
+    match = re.fullmatch(r"tcp://([0-9.]+):([1-9][0-9]{0,4})", endpoint)
+    if not match or int(match[2]) > 65535:
+        raise ValueError("Expected a local TCP/IPv4 video endpoint")
+    host = IPv4Address(match[1])
+    private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    if not host.is_loopback and not any(host in IPv4Network(net) for net in private):
+        raise ValueError("Expected a loopback or private IPv4 address")
+
+
 class VideoSource:
     """Start once. Activate with the first viewer and deactivate with the last."""
 
     def __init__(self, endpoint: str, fps: int = 20, quality: int = 80):
-        # The server selects the local interface. Never accept URLs or
-        # arbitrary ZeroMQ transports from the web client.
-        match = re.fullmatch(r"tcp://([0-9.]+):([1-9][0-9]{0,4})", endpoint)
-        if not match or int(match[2]) > 65535:
-            raise ValueError("Expected a local TCP/IPv4 video endpoint")
-        host = IPv4Address(match[1])
-        private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
-        if not host.is_loopback and not any(host in IPv4Network(net) for net in private):
-            raise ValueError("Expected a loopback or private IPv4 address")
+        _validate_endpoint(endpoint)
         if not 1 <= fps <= 30 or not 1 <= quality <= 95:
             raise ValueError("Expected 1..30 fps and 1..95 JPEG quality")
         self._endpoint = endpoint

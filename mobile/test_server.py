@@ -47,9 +47,9 @@ class HTTPSFixture(unittest.IsolatedAsyncioTestCase):
         cls.settings = Settings.read(cls.state)
         cls.client_tls = ssl.create_default_context(cafile=str(cls.state / "viewer-ca.crt"))
 
-    async def start(self, source):
+    async def start(self, source, alerts=None):
         self.source = source
-        self.viewer = Viewer(self.settings, self.source)
+        self.viewer = Viewer(self.settings, self.source, alerts)
         runner = web.AppRunner(self.viewer.application(), access_log=None)
         await runner.setup()
         self.addAsyncCleanup(runner.cleanup)
@@ -95,13 +95,15 @@ class ViewerTests(HTTPSFixture):
             await asyncio.to_thread(initialize, self.state, "127.0.0.1/32", self.password)
 
     async def test_assets_and_private_files(self):
-        for path in ("/", "/viewer.js", "/viewer.css"):
+        for path in ("/", "/viewer.js", "/viewer.css", "/alerts.js", "/sw.js",
+                     "/manifest.webmanifest", "/icon.svg"):
             async with self.client.get(path) as result:
                 self.assertEqual(result.status, 200)
                 self.assertEqual(result.headers["Cache-Control"], "no-store")
                 self.assertIn("frame-ancestors 'none'", result.headers["Content-Security-Policy"])
                 self.assertTrue(await result.read())
-        for path in ("/viewer.json", "/server.key", "/api/unlock", "/password.txt"):
+        for path in ("/viewer.json", "/server.key", "/api/unlock", "/password.txt",
+                     "/api/alerts", "/api/push", "/api/events", "/alerts.sqlite3", "/push.key"):
             self.assertEqual((await self.client.get(path)).status, 404)
         self.assertFalse(self.source.active)
 

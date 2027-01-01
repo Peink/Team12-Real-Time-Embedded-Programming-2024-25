@@ -1,4 +1,4 @@
-"use strict";
+import { createAlerts } from "./alerts.js";
 
 const byId = id => document.getElementById(id);
 const login = byId("login");
@@ -9,6 +9,7 @@ const display = byId("screen").getContext("2d", {alpha: false});
 const capture = byId("capture");
 const snapshot = byId("snapshot");
 const fullscreen = byId("fullscreen");
+const alerts = createAlerts(api, showPhoto, sessionExpired, () => expand(false));
 let photoUrl, latest, socket, retry, stale, silent;
 let generation = 0, frameId = 0, backoff = 500, signingOut = false;
 
@@ -36,17 +37,28 @@ function clearPhoto() {
   if (photoUrl) URL.revokeObjectURL(photoUrl);
   photoUrl = null;
   byId("photo").removeAttribute("src");
+  byId("photo").alt = "";
+  byId("photoTitle").textContent = "";
+  byId("photoCaption").textContent = "";
   byId("download").removeAttribute("href");
+  byId("download").removeAttribute("download");
 }
 
-capture.onclick = () => {
-  if (!latest) return;
-  // Freeze the displayed JPEG, independent of later frames. No server-side save.
-  photoUrl = URL.createObjectURL(latest);
+function showPhoto(blob, item = null) {
+  if (snapshot.open) return;
+  photoUrl = URL.createObjectURL(blob);
+  byId("photoTitle").textContent = item?.title ?? "画面截图";
+  byId("photoCaption").textContent = item?.caption ?? "也可以长按图片保存到相册";
+  byId("photo").alt = byId("photoTitle").textContent;
   byId("photo").src = photoUrl;
   byId("download").href = photoUrl;
-  byId("download").download = "aiView-" + Date.now() + ".jpg";
+  byId("download").download = "aiView-" + (item ? "alert-" + item.id : Date.now()) + ".jpg";
+  byId("download").textContent = item ? "下载抓拍" : "下载截图";
   snapshot.showModal();
+}
+capture.onclick = () => {
+  // Freeze the displayed JPEG, independent of later frames. No server-side save.
+  if (latest) showPhoto(latest);
 };
 byId("closePhoto").onclick = () => snapshot.close();
 snapshot.onclose = clearPhoto;
@@ -81,7 +93,16 @@ function show(panel) {
   for (const view of [pending, login, viewer]) view.hidden = view !== panel;
   byId("logout").hidden = panel !== viewer;
   byId("network").hidden = panel === viewer;
-  if (panel !== viewer) expand(false);
+  if (panel !== viewer) {
+    expand(false);
+    alerts.stop();
+  }
+}
+
+function sessionExpired() {
+  stop();
+  show(login);
+  byId("error").textContent = "登录已过期，请重新登录";
 }
 
 function reconnect() {
@@ -127,6 +148,7 @@ function connect() {
   login.reset();
   byId("error").textContent = "";
   show(viewer);
+  alerts.start();
   const ws = new WebSocket("wss://" + location.host + "/api/live");
   socket = ws;
   silent = setTimeout(reconnect, 15000);
@@ -137,11 +159,8 @@ function connect() {
   };
   ws.onclose = event => {
     if (ws !== socket) return;
-    if (event.code === 4001) {
-      stop();
-      show(login);
-      byId("error").textContent = "登录已过期，请重新登录";
-    } else reconnect();
+    if (event.code === 4001) sessionExpired();
+    else reconnect();
   };
 }
 
@@ -168,6 +187,8 @@ async function checkSession() {
   const id = generation;
   try {
     if (signingOut) {
+      await alerts.unsubscribe();
+      if (id !== generation) return;
       const response = await api("logout", {});
       if (id !== generation) return;
       if (!response.ok && response.status !== 401) throw new Error();
@@ -216,7 +237,11 @@ byId("logout").onclick = () => {
 };
 
 // Do not leave a live stream or a frozen front-door image in a hidden page.
-window.addEventListener("pagehide", stop);
+function suspend() {
+  stop();
+  alerts.stop();
+}
+window.addEventListener("pagehide", suspend);
 window.addEventListener("pageshow", event => { if (event.persisted) checkSession(); });
-document.addEventListener("visibilitychange", () => document.hidden ? stop() : checkSession());
+document.addEventListener("visibilitychange", () => document.hidden ? suspend() : checkSession());
 checkSession();

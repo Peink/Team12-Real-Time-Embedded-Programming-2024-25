@@ -57,8 +57,10 @@ void checkAdapter(const fs::path& dir) {
   require(store.save(original) == keypad::SaveResult::Saved, "Setup failed");
 
   auto finger = std::make_shared<Finger>();
+  std::vector<lcy::UnlockResult> results;
   auto keyboard = std::make_shared<dataKeyBoardImpl>(path.string());
   keyboard->setAudioSink([](const char* file) { audio.emplace_back(file); });
+  keyboard->setUnlockSink([&](lcy::UnlockResult result) { results.push_back(result); });
   auto echo = std::make_shared<Echo>();
   std::vector<std::shared_ptr<lcy::mutexNode>> nodes{finger, keyboard, echo};
   keyboard->setNodeCallbackInterfaceList(&nodes);
@@ -156,8 +158,14 @@ void checkAdapter(const fs::path& dir) {
   fs::rename(dir / "original", path);
   changePin("7.wav");
   require(store.load() == next, "Success prompt without a persisted change");
+  require(results.empty(), "Invalid or management input counted as an unlock");
+  type(original);
+  press(10, "2.wav");
   type(next);
   press(10, "1.wav");
+  require(results == std::vector<lcy::UnlockResult>{
+              lcy::UnlockResult::PinRejected, lcy::UnlockResult::PinAccepted},
+          "Missing or duplicate PIN results");
 }
 }  // namespace
 

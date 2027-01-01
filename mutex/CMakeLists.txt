@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mutex VERSION 3.2.0 LANGUAGES CXX)
+project(mutex VERSION 3.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,6 +66,11 @@ if(BUILD_TESTING)
     add_executable(dispatch_test tests/dispatch_test.cpp)
     target_include_directories(dispatch_test PRIVATE include)
     add_test(NAME dispatch COMMAND dispatch_test)
+
+    add_executable(unlock_events_test tests/unlock_events_test.cpp)
+    target_include_directories(unlock_events_test PRIVATE include modules/main/src)
+    add_test(NAME unlock_events COMMAND unlock_events_test)
+    set_tests_properties(unlock_events PROPERTIES TIMEOUT 5)
 
     add_executable(loader_test tests/loader_test.cpp modules/main/src/mutex_loader.cpp)
     target_include_directories(loader_test PRIVATE include modules/main/src)

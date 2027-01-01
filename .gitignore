@@ -45,3 +45,6 @@ __pycache__/
 **/server.key
 **/server.pem
 **/viewer-ca.crt
+**/push.key
+**/alerts.sqlite3*
+**/device.sock

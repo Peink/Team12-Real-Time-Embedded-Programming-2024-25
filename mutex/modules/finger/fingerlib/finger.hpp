@@ -7,10 +7,9 @@
 #include <string>
 
 #include "serialTermios.hpp"
+#include "verification.hpp"
 
 namespace fingerprint {
-
-enum class Outcome { Success, Failed, Uncertain };
 
 // The worker is the sole owner of this session. The sensor has no request IDs,
 // so an ambiguous reply permanently ends the session instead of being retried.

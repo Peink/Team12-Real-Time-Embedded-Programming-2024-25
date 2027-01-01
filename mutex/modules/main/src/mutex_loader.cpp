@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include "mutex_node_factory.hpp"
+#include "unlock_notifier.hpp"
 
 namespace lcy {
 
@@ -18,6 +19,7 @@ void mutexLoader::stop() {
     node->setNodeCallbackInterfaceList(nullptr);
     node->setTimingRecorder(nullptr);
     node->setInputPressure(nullptr);
+    node->setUnlockSink({});
   }
   node_objs_.clear();
   pressure_.clear();
@@ -50,6 +52,10 @@ void mutexLoader::createNode(const mutexNode::AudioSink& audio) {
 
   keyboard->setInputPressure(&pressure_);
   camera->setInputPressure(&pressure_);
+  const auto notifier = std::make_shared<team12::UnlockNotifier>(team12::runtime::alertSocket());
+  const auto report = [notifier](UnlockResult result) { notifier->send(result); };
+  keyboard->setUnlockSink(report);
+  finger->setUnlockSink(report);
   finger->onInit();
   camera->onInit();
   echo->onInit();

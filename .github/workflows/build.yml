@@ -63,7 +63,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/viewer-env"
           python="$RUNNER_TEMP/viewer-env/bin/python"
           "$python" -m pip install -r requirements.txt
-          "$python" -m unittest discover -v
+          TEAM12_TEST_NOTIFIER=../mutex/build/tests/unlock_events_test "$python" -m unittest discover -v
       - name: Install development packages
         run: |
           sudo apt-get update
@@ -87,10 +87,10 @@ jobs:
           cmake -S mutex -B mutex/build/sanitize -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake --build mutex/build/sanitize -j2 --target keypad_test keypad_matrix_test \
-            pin_store_test keypad_adapter_test keypad_scan_test erase_warning_test \
+            pin_store_test keypad_adapter_test keypad_scan_test erase_warning_test unlock_events_test \
             finger_runtime_test camera_test video_packet_test audio_queue_test capture_timing_test \
             runtime_trace_test team12_trace_report team12_replay_report
-          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|finger_runtime|camera_buffers|video_packet|audio_queue|capture_timing|runtime_trace|trace_report|replay_report'
+          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|unlock_events|finger_runtime|camera_buffers|video_packet|audio_queue|capture_timing|runtime_trace|trace_report|replay_report'
       - name: Check staged installation without starting hardware
         run: |
           make -C mutex install PREFIX="$RUNNER_TEMP/stage"

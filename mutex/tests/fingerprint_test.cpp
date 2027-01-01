@@ -5,6 +5,7 @@
 #include <string>
 
 namespace {
+using fingerprint::Outcome;
 
 bool checkReplies() {
   using Byte = std::uint8_t;
@@ -61,9 +62,9 @@ bool checkReplies() {
 
 // Record every call so a later stage cannot run after an earlier failure.
 bool check(const char* name, int emptyScans, int capture, int extract, int search,
-           bool expected, const char* expectedCalls) {
+           Outcome expected, const char* expectedCalls) {
   std::string calls;
-  const bool result = fingerprint::verify(
+  const auto result = fingerprint::verify(
       [&] {
         calls += 'C';
         return emptyScans-- > 0 ? 0x02 : capture;
@@ -79,7 +80,7 @@ bool check(const char* name, int emptyScans, int capture, int extract, int searc
       [&] { calls += 'W'; });
 
   if (result == expected && calls == expectedCalls) return true;
-  std::cerr << name << ": result=" << result << ", calls=" << calls << '\n';
+  std::cerr << name << ": result=" << static_cast<int>(result) << ", calls=" << calls << '\n';
   return false;
 }
 
@@ -90,14 +91,16 @@ int main() {
     std::cerr << "Fingerprint acknowledgement checks failed\n";
     return 1;
   }
-  bool ok = check("match", 0, 0, 0, 0, true, "CES");
-  ok &= check("retry then match", 2, 0, 0, 0, true, "CWCWCES");
-  ok &= check("last attempt", 9, 0, 0, 0, true, "CWCWCWCWCWCWCWCWCWCES");
-  ok &= check("no finger", 10, 0, 0, 0, false, "CWCWCWCWCWCWCWCWCWC");
-  ok &= check("capture timeout", 0, 0xff, 0, 0, false, "C");
-  ok &= check("poor image", 0, 0, 0x06, 0, false, "CE");
-  ok &= check("extract timeout", 0, 0, 0xff, 0, false, "CE");
-  ok &= check("no match", 0, 0, 0, 0x09, false, "CES");
-  ok &= check("search timeout", 0, 0, 0, 0xff, false, "CES");
+  bool ok = check("match", 0, 0, 0, 0, Outcome::Success, "CES");
+  ok &= check("retry then match", 2, 0, 0, 0, Outcome::Success, "CWCWCES");
+  ok &= check("last attempt", 9, 0, 0, 0, Outcome::Success, "CWCWCWCWCWCWCWCWCWCES");
+  ok &= check("no finger", 10, 0, 0, 0, Outcome::Failed, "CWCWCWCWCWCWCWCWCWC");
+  ok &= check("capture timeout", 0, 0xff, 0, 0, Outcome::Failed, "C");
+  ok &= check("poor image", 0, 0, 0x06, 0, Outcome::Failed, "CE");
+  ok &= check("extract timeout", 0, 0, 0xff, 0, Outcome::Failed, "CE");
+  ok &= check("capture rejected", 0, 9, 0, 0, Outcome::Failed, "C");
+  ok &= check("extraction rejected", 0, 0, 9, 0, Outcome::Failed, "CE");
+  ok &= check("no match", 0, 0, 0, 0x09, Outcome::NoMatch, "CES");
+  ok &= check("search timeout", 0, 0, 0, 0xff, Outcome::Failed, "CES");
   return ok ? 0 : 1;
 }

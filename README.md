@@ -191,6 +191,24 @@ to the device address before a bench test. Video uses port 5557 and capture
 requests use 5558. Use Qt 5.15. Test the viewer without an external camera
 using `QT_QPA_PLATFORM=offscreen aiView/build/aiView --self-test`.
 
+### v3.2.1 mobile alarm history and Web Push
+
+Rebuild the lock and its modules together. Existing v3.2.0 viewer credentials
+and certificates still work. Update the [mobile dependencies](mobile/README.md)
+and use `serve --alerts` for local photos, history and in-page alerts.
+Plain `serve` keeps live-only operation. For optional background notifications
+use `serve --push-contact mailto:admin@example.org` with a real operator
+contact, then opt in on the phone. The browser's push service requires
+internet access. Photos and video stay on the LAN.
+
+The Pi keeps up to 100 events for seven days. A proximity capture or three
+failed PIN or fingerprint checks of the same type within 60 seconds create
+one record. Only the repeated failures trigger Web Push. These events
+describe verification outcomes and cannot establish that the door opened.
+The lock sends four possible result codes over a nonblocking local socket.
+Keep both processes under the same user. See the [upgrade and privacy
+instructions](mobile/README.md) for custom state paths and retention.
+
 ### v3.2.0 mobile live view
 
 Open the door camera in a phone browser on the same private Wi-Fi.

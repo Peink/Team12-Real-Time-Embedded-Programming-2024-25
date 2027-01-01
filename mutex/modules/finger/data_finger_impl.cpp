@@ -119,6 +119,10 @@ void dataFingerImpl::run() {
     if (state() != State::Stopped) {
       playVideo(result == Outcome::Uncertain ? "9.wav"
                                             : feedback(task, result == Outcome::Success));
+      if (task == Task::Verify) {
+        if (result == Outcome::Success) reportUnlock(lcy::UnlockResult::FingerAccepted);
+        if (result == Outcome::NoMatch) reportUnlock(lcy::UnlockResult::FingerRejected);
+      }
     }
     lock.lock();
   }

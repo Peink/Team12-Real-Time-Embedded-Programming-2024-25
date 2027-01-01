@@ -112,12 +112,13 @@ void Sensor::waitForFinger() {
 
 Outcome Sensor::verifyFinger() {
   prompt_();
-  const bool matched = verify(
+  const auto result = verify(
       [this] { return command({0x01}); },
       [this] { return command({0x02, 1}); },
       [this] { return command({0x1b, 1, 0, 0, 0, lastPage + 1}, 4); },
       [this] { waitForFinger(); });
-  return matched && matchedPage_ <= lastPage ? Outcome::Success : Outcome::Failed;
+  if (result == Outcome::Success && matchedPage_ > lastPage) return Outcome::Failed;
+  return result;
 }
 
 Outcome Sensor::commitCounter(Byte status, Byte number) {

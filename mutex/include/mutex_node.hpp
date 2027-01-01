@@ -33,6 +33,9 @@ enum {
 
 namespace lcy {
 
+// Authentication results only. Never pass a PIN, sensor ID or raw key event.
+enum class UnlockResult { PinAccepted, PinRejected, FingerAccepted, FingerRejected };
+
 class mutex_event_with_param {
  public:
   mutex_event_with_param() {
@@ -73,18 +76,22 @@ class mutexNode {
   std::vector<std::shared_ptr<mutexNode>>* nodeCallbackInterfaceList = nullptr;
 
   using AudioSink = std::function<void(const char*)>;
+  using UnlockSink = std::function<void(UnlockResult)>;
   // Installed by the loader before any producer starts.
   void setInputPressure(team12::InputPressure* state) { pressure_ = state; }
   void setTimingRecorder(team12::timing::Recorder* recorder) { timing_ = recorder; }
   void setAudioSink(AudioSink sink) { audio_ = std::move(sink); }
+  void setUnlockSink(UnlockSink sink) { unlock_ = std::move(sink); }
   void playVideo(const char* file) const { if (audio_) audio_(file); }
 
  protected:
+  void reportUnlock(UnlockResult result) const { if (unlock_) unlock_(result); }
   team12::InputPressure* pressure_ = nullptr;
   team12::timing::Recorder* timing_ = nullptr;
 
  private:
   AudioSink audio_;
+  UnlockSink unlock_;
 };
 }  // namespace lcy
 

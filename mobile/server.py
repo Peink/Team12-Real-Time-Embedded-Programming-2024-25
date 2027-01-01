@@ -1,4 +1,4 @@
-"""Read-only HTTPS viewer for the Team 12 ZeroMQ camera publisher."""
+"""Read-only HTTPS viewer and optional alarm archive for the Team 12 door lock."""
 
 import argparse
 import asyncio
@@ -6,11 +6,13 @@ import getpass
 import ipaddress
 import json
 import secrets
+import sqlite3
 import time
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from alerts import Alerts, revoke
 from settings import Settings, initialize, tls_context
 from video import VideoSource
 
@@ -28,11 +30,17 @@ def allowed(settings: Settings, peer: str) -> bool:
 
 
 def authority(request):
-    host, port = request.transport.get_extra_info("sockname")[:2]
+    transport = request.transport
+    if transport is None:
+        raise ConnectionResetError("Client disconnected")
+    host, port = transport.get_extra_info("sockname")[:2]
     return host if port == 443 else f"{host}:{port}"
 
 
 async def headers(request, response):
+    # The browser can cancel a history or thumbnail request during logout.
+    if request.transport is None:
+        return
     response.headers.update({
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
@@ -41,15 +49,17 @@ async def headers(request, response):
         "Content-Security-Policy": (
             "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' blob:; "
             f"connect-src 'self' wss://{authority(request)}; frame-ancestors 'none'; "
-            "form-action 'none'; base-uri 'none'"
+            "worker-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'"
         ),
     })
 
 
 class Viewer:
-    def __init__(self, settings: Settings, source: VideoSource):
+    def __init__(self, settings: Settings, source: VideoSource, alerts=None, state=None):
         self.settings = settings
         self.source = source
+        self.alerts = alerts
+        self.state = state
         self.sessions: dict[str, float] = {}
         self.streams: set[web.WebSocketResponse] = set()
         self.attempts: list[tuple[str, float]] = []
@@ -62,7 +72,7 @@ class Viewer:
         if (not request.secure or not allowed(self.settings, request.remote)
                 or request.headers.getall("Host", []) != [host]):
             raise web.HTTPForbidden()
-        if request.method == "POST" or request.path == "/api/live":
+        if request.method == "POST" or request.path == "/api/live" or "Origin" in request.headers:
             if request.headers.getall("Origin", []) != ["https://" + host]:
                 raise web.HTTPForbidden()
         if request.method == "POST" and request.content_type != "application/json":
@@ -110,6 +120,7 @@ class Viewer:
     async def logout(self, request):
         self.sessions.pop(request.cookies.get(COOKIE), None)
         response = web.Response(status=204)
+        await revoke(request, response, self.alerts, self.state)
         response.set_cookie(COOKIE, "", max_age=0, path="/",
                             secure=True, httponly=True, samesite="Strict")
         return response
@@ -190,6 +201,9 @@ class Viewer:
         app.cleanup_ctx.append(self.lifecycle)
         app.on_shutdown.append(self.shutdown)
         for name, mime in (("index.html", "text/html"), ("viewer.js", "text/javascript"),
+                           ("alerts.js", "text/javascript"), ("sw.js", "text/javascript"),
+                           ("manifest.webmanifest", "application/manifest+json"),
+                           ("icon.svg", "image/svg+xml"),
                            ("viewer.css", "text/css")):
             async def serve(request, data=(STATIC / name).read_bytes(), kind=mime):
                 return web.Response(body=data, content_type=kind, charset="utf-8")
@@ -198,6 +212,8 @@ class Viewer:
         app.router.add_post("/api/login", self.login)
         app.router.add_post("/api/logout", self.logout)
         app.router.add_get("/api/live", self.live, allow_head=False)
+        if self.alerts:
+            self.alerts.install(app, lambda request: self.active(request.cookies.get(COOKIE)))
         return app
 
 
@@ -211,6 +227,10 @@ def main():
     serve.add_argument("--port", type=int, default=8443)
     serve.add_argument("--fps", type=int, default=20)
     serve.add_argument("--quality", type=int, default=80)
+    serve.add_argument("--alerts", action="store_true",
+                       help="record local alarms and photos for up to 7 days (100 events)")
+    serve.add_argument("--push-contact", metavar="mailto:EMAIL",
+                       help="enable alerts and optional Web Push with this VAPID contact")
     serve.add_argument("--lan-publisher", action="store_true",
                        help="only for an existing publisher bound to the same LAN address")
     args = parser.parse_args()
@@ -227,11 +247,16 @@ def main():
         settings = Settings.read(args.state)
         host = str(settings.lan.ip)
         source_host = host if args.lan_publisher else "127.0.0.1"
-        source = VideoSource(f"tcp://{source_host}:5557", args.fps, args.quality)
-        web.run_app(Viewer(settings, source).application(), host=host, port=args.port,
+        video = f"tcp://{source_host}:5557"
+        source = VideoSource(video, args.fps, args.quality)
+        alerts = None
+        if args.alerts or args.push_contact:
+            alerts = Alerts(args.state, video, f"tcp://{source_host}:5558",
+                            args.quality, args.push_contact)
+        web.run_app(Viewer(settings, source, alerts, args.state).application(), host=host, port=args.port,
                     ssl_context=tls_context(args.state), access_log=None,
                     shutdown_timeout=3, keepalive_timeout=15)
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, sqlite3.Error) as error:
         parser.error(str(error))
 
 

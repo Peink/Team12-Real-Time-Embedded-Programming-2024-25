@@ -11,7 +11,7 @@ namespace keypad {
 enum class Action {
   None, Accepted, Rejected, Invalid, Cancelled, RequestCurrent, RequestNew,
   RepeatNew, Changed, Mismatch, SaveFailed, Unavailable, Enroll, ConfirmErase,
-  EraseAll
+  EraseAll, ManagementRejected
 };
 
 class Keypad {

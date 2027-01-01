@@ -5,8 +5,10 @@ import asyncio
 import contextlib
 import csv
 import math
+import os
 import random
 import secrets
+import socket
 import statistics
 import struct
 import subprocess
@@ -19,6 +21,7 @@ from aiohttp import web
 from PIL import Image, ImageDraw
 from playwright.async_api import async_playwright, expect
 
+from alerts import Alerts
 from server import Viewer
 from settings import Settings, initialize, tls_context
 from video import VideoSource
@@ -35,6 +38,9 @@ class Camera:
         self.publisher.sndhwm = 2
         port = self.publisher.bind_to_random_port("tcp://127.0.0.1")
         self.endpoint = f"tcp://127.0.0.1:{port}"
+        self.commands = self.context.socket(zmq.XPUB)
+        cmd_port = self.commands.bind_to_random_port("tcp://127.0.0.1")
+        self.alarms = f"tcp://127.0.0.1:{cmd_port}"
         # Reproducible synthetic texture, no recordings or photos.
         texture = random.Random(12).randbytes(320 * 240)
         tiles = Image.frombytes("L", (320, 240), texture).resize((640, 480))
@@ -68,7 +74,8 @@ async def rig():
         password = secrets.token_urlsafe(24)
         initialize(state, "127.0.0.1/32", password)
         camera = Camera()
-        viewer = Viewer(Settings.read(state), VideoSource(camera.endpoint))
+        alerts = Alerts(state, camera.endpoint, camera.alarms)
+        viewer = Viewer(Settings.read(state), VideoSource(camera.endpoint), alerts)
         runner = web.AppRunner(viewer.application(), access_log=None)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=tls_context(state))
@@ -150,6 +157,65 @@ async def paired_replay(page, camera, viewer, password, executable, out):
                 raise RuntimeError(f"Missing or late keypad response in {path}")
 
 
+async def capture_unattended(camera, alerts):
+    async with asyncio.timeout(5):
+        while not camera.commands.poll(0, zmq.POLLIN) or not camera.published:
+            await asyncio.sleep(.02)
+        assert camera.commands.recv() == b"\x01"
+        await asyncio.sleep(.3)
+        frame_id = max(camera.published)
+        camera.commands.send(struct.pack("<5sBQQQ", b"T12C\x01", 0, 1, frame_id, 10**9))
+        while not (await asyncio.to_thread(alerts.history.image, 1)):
+            await asyncio.sleep(.02)
+    return frame_id
+
+
+def rejected(alerts, kind):
+    packet = kind + b"_fail"
+    if os.name == "posix":
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as lock:
+            for _ in range(3):
+                lock.sendto(packet, str(alerts.path))
+    else:
+        for _ in range(3):
+            alerts.device_event(packet)
+
+
+async def check_history(page, alerts, frame_id, out, engine):
+    await expect(page.locator("#alertStatus")).to_have_text("实时提醒中")
+    first = page.locator('#alertList li[data-id="1"]')
+    await expect(first).to_contain_text("近距离报警")
+    await first.locator("button").click()
+    await expect(page.locator("#snapshot")).to_be_visible()
+    async with page.expect_download() as saving:
+        await page.click("#download")
+    download = await saving.value
+    with Image.open(await download.path()) as photo:
+        assert photo.size == (640, 480) and photo.format == "JPEG"
+        actual = sum(1 << n for n in range(16) if photo.getpixel((n*16+8, 8))[0] > 128)
+        assert actual == frame_id, "Alarm photo does not match the command"
+    await page.click("#closePhoto")
+    await page.evaluate("""() => {
+      const banner = document.getElementById('alertBanner');
+      const observer = new MutationObserver(() => {
+        if (!banner.hidden && banner.textContent.includes('密码')) {
+          window.alarmTime = performance.timeOrigin + performance.now();
+          observer.disconnect();
+        }
+      });
+      observer.observe(banner, {attributes: true, childList: true});
+    }""")
+    start = time.time_ns() / 1e6
+    rejected(alerts, b"pin")
+    await expect(page.locator("#alertBanner")).to_contain_text("密码")
+    await expect(page.locator('#alertList li[data-id="2"] button')).to_be_visible()
+    delay = await page.evaluate("window.alarmTime") - start
+    print(f"PASS unattended exact-frame JPEG, PIN alert to banner DOM {delay:.2f} ms", flush=True)
+    await page.click("#alertBanner")
+    if out:
+        await page.screenshot(path=out / f"{engine}-alerts.png", full_page=True)
+
+
 async def check(engine, channel, out, keypad_replay):
     async with rig() as (camera, url, password, viewer), async_playwright() as pw:
         browser = await getattr(pw, engine).launch(channel=channel)
@@ -164,6 +230,7 @@ async def check(engine, channel, out, keypad_replay):
         await page.add_init_script(PROBE)
         await page.goto(url)
         await expect(page.locator("#login")).to_be_visible()
+        frame_id = await capture_unattended(camera, viewer.alerts)
         if out:
             await page.screenshot(path=out / f"{engine}-login.png")
         await page.fill("#password", "wrong")
@@ -185,6 +252,7 @@ async def check(engine, channel, out, keypad_replay):
         with Image.open(await download.path()) as photo:
             assert photo.size == (640, 480) and photo.format == "JPEG"
         await page.click("#closePhoto")
+        await check_history(page, viewer.alerts, frame_id, out, engine)
         await page.set_viewport_size({"width": 844, "height": 390})
         await page.click("#fullscreen")
         await expect(page.locator("#player.expanded")).to_be_visible()
@@ -197,6 +265,10 @@ async def check(engine, channel, out, keypad_replay):
         camera.paused = True
         await expect(page.locator("#status")).to_have_text("摄像头离线")
         await expect(page.locator("#capture")).to_be_disabled()
+        rejected(viewer.alerts, b"finger")
+        await expect(page.locator("#alertBanner")).to_contain_text("指纹")
+        await expect(page.locator('#alertList li[data-id="3"]')).to_contain_text("无抓拍")
+        await page.click("#alertBanner")
         assert await page.evaluate("document.querySelector('canvas').getContext('2d').getImageData(320,240,1,1).data[1] === 0")
         camera.paused = False
         await expect(page.locator("#status")).to_have_text("直播中")
@@ -212,8 +284,12 @@ async def check(engine, channel, out, keypad_replay):
         await expect(page.locator("#status")).to_have_text("直播中")
         await page.reload()
         await expect(page.locator("#status")).to_have_text("直播中")
+        await expect(page.locator("#alertList li")).to_have_count(3)
         await page.click("#logout")
         await expect(page.locator("#login")).to_be_visible()
+        await expect(page.locator("#alertList li")).to_have_count(0)
+        assert await page.evaluate("fetch('/api/alerts/1/image').then(r => r.status)") == 401
+        print("PASS offline fingerprint alert, reload history and logout privacy", flush=True)
         await page.reload()
         await expect(page.locator("#login")).to_be_visible()
         if keypad_replay:

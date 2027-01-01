@@ -100,7 +100,8 @@ Action Keypad::confirm(Clock::time_point now, const Save& save) {
     return Action::Changed;
   }
 
-  if (digits != *pin_) return Action::Rejected;
+  if (digits != *pin_)
+    return stage == Stage::Verify ? Action::Rejected : Action::ManagementRejected;
   switch (stage) {
     case Stage::Verify: return Action::Accepted;
     case Stage::Change:
