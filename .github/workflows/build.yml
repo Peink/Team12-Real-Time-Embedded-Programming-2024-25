@@ -57,6 +57,20 @@ jobs:
           persist-credentials: false
       - name: Run portable C++17 tests before installing device dependencies
         run: make -C mutex test
+      - name: Exercise local authentication and timed relock with a simulated output
+        run: |
+          python3 -B -m unittest discover -s mutex/bench -p 'test_access_report.py' -v
+          mkdir -p access-results
+          mutex/build/tests/access_controller_test --simulate access-results/simulated.csv
+          python3 -B mutex/bench/access_report.py access-results/simulated.csv --expected 100 \
+            | tee access-results/report.json
+        shell: bash
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && hashFiles('access-results/*.csv') != '' }}
+        with:
+          name: simulated-access-${{ matrix.runner }}
+          path: access-results/
+          if-no-files-found: error
       - name: Check the optional Wi-Fi viewer on loopback
         working-directory: mobile
         run: |
@@ -88,9 +102,10 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake --build mutex/build/sanitize -j2 --target keypad_test keypad_matrix_test \
             pin_store_test keypad_adapter_test keypad_scan_test erase_warning_test unlock_events_test \
+            access_controller_test gpio_lock_test access_gpio_test access_loader_test loader_test \
             finger_runtime_test camera_test video_packet_test audio_queue_test capture_timing_test \
             runtime_trace_test team12_trace_report team12_replay_report
-          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|unlock_events|finger_runtime|camera_buffers|video_packet|audio_queue|capture_timing|runtime_trace|trace_report|replay_report'
+          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|unlock_events|access_controller|gpio_lock|access_gpio|access_loader|loader_order|finger_runtime|camera_buffers|video_packet|audio_queue|capture_timing|runtime_trace|trace_report|replay_report'
       - name: Check staged installation without starting hardware
         run: |
           make -C mutex install PREFIX="$RUNNER_TEMP/stage"

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mutex VERSION 3.2.1 LANGUAGES CXX)
+project(mutex VERSION 4.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -72,10 +72,36 @@ if(BUILD_TESTING)
     add_test(NAME unlock_events COMMAND unlock_events_test)
     set_tests_properties(unlock_events PROPERTIES TIMEOUT 5)
 
-    add_executable(loader_test tests/loader_test.cpp modules/main/src/mutex_loader.cpp)
+    # Portable targets never link a physical actuator. The driver test
+    # substitutes the libgpiod C interface, including on a real Pi.
+    foreach(check gpio_lock access_gpio access_loader)
+        add_executable(${check}_test tests/${check}_test.cpp tests/fake_gpio/lock_fixture.cpp
+                       modules/main/src/gpio_lock.cpp)
+        target_include_directories(${check}_test PRIVATE tests/fake_gpio include modules/main/src)
+        target_link_libraries(${check}_test PRIVATE Threads::Threads)
+        add_test(NAME ${check} COMMAND ${check}_test)
+        set_tests_properties(${check} PROPERTIES TIMEOUT 10)
+    endforeach()
+    target_sources(access_gpio_test PRIVATE modules/main/src/access_controller.cpp)
+    target_compile_definitions(access_gpio_test PRIVATE TEAM12_GPIO_LOCK=1)
+    target_sources(access_loader_test PRIVATE modules/main/src/access_controller.cpp
+                   modules/main/src/mutex_loader.cpp)
+    target_compile_definitions(access_loader_test PRIVATE TEAM12_GPIO_LOCK=1)
+
+    add_executable(access_controller_test tests/access_controller_test.cpp
+                   modules/main/src/access_controller.cpp)
+    target_include_directories(access_controller_test PRIVATE include modules/main/src)
+    target_link_libraries(access_controller_test PRIVATE Threads::Threads)
+    add_test(NAME access_controller COMMAND access_controller_test)
+    set_tests_properties(access_controller PROPERTIES TIMEOUT 10)
+
+    add_executable(loader_test tests/loader_test.cpp modules/main/src/mutex_loader.cpp
+                   modules/main/src/access_controller.cpp)
     target_include_directories(loader_test PRIVATE include modules/main/src)
+    target_link_libraries(loader_test PRIVATE Threads::Threads)
     add_test(NAME loader_order COMMAND loader_test)
-    set_tests_properties(loader_order PROPERTIES ENVIRONMENT "TEAM12_TIMING_CSV=")
+    set_tests_properties(loader_order PROPERTIES ENVIRONMENT
+        "TEAM12_TIMING_CSV=;TEAM12_LOCK_MODE=off;TEAM12_ALERT_SOCKET=")
 
     add_executable(fingerprint_test tests/fingerprint_test.cpp)
     target_include_directories(fingerprint_test PRIVATE modules/finger)

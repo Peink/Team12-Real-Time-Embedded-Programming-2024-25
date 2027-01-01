@@ -72,12 +72,15 @@ void dataFingerImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (state_ == State::Stopped || state_ == State::New) return;
     if (state_ == State::Ready) {
+      if (task == Task::Verify) beginFingerprint();
+      else cancelAccess();
       task_ = task;
       state_ = State::Busy;
       port_.wake();
       return;
     }
   }
+  cancelAccess();
   playVideo(feedback(task, false));
 }
 
@@ -99,6 +102,7 @@ void dataFingerImpl::run() {
       if (state_ == State::Busy) {
         const auto task = task_;
         lock.unlock();
+        cancelAccess();
         playVideo(feedback(task, false));
         lock.lock();
       }
@@ -121,7 +125,8 @@ void dataFingerImpl::run() {
                                             : feedback(task, result == Outcome::Success));
       if (task == Task::Verify) {
         if (result == Outcome::Success) reportUnlock(lcy::UnlockResult::FingerAccepted);
-        if (result == Outcome::NoMatch) reportUnlock(lcy::UnlockResult::FingerRejected);
+        else if (result == Outcome::NoMatch) reportUnlock(lcy::UnlockResult::FingerRejected);
+        else cancelAccess();
       }
     }
     lock.lock();

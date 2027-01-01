@@ -42,10 +42,10 @@ A multi-factor authentication smart lock system combining **Live video streaming
 - **Password Lock**  
   - Matrix button input for numeric key matching.  
 
-### 📡 Remote Monitoring & Control  
+### 📡 Remote Monitoring and Local Control
 - Real-time data collection and time-stamped logging.  
 - Remote alarm system (buzzer integration, screen display, and the LAN updates).  
-- Motor control for automated locking/unlocking.  
+- Optional local release and timed relock with an external single-line lock driver.
 
 ### 🛠️ Hardware Design  
 - Custom 3D-printed enclosure for durability and compactness.  
@@ -55,7 +55,7 @@ A multi-factor authentication smart lock system combining **Live video streaming
 
 ### 🖥️ Sensors, Hardware & Software  
 - **Sensors**: Infrared camera, fingerprint sensor, matrix buttons.  
-- **Actuators**: Buzzer.  
+- **Actuators** include a buzzer and an optional external energize-to-release lock driver.
 - **Software**: Real-time embedded programming for multi-factor authentication and data handling.  
 
 ---
@@ -190,6 +190,49 @@ The viewer executable is `aiView/build/aiView`. Set `TEAM12_VIDEO_HOST`
 to the device address before a bench test. Video uses port 5557 and capture
 requests use 5558. Use Qt 5.15. Test the viewer without an external camera
 using `QT_QPA_PLATFORM=offscreen aiView/build/aiView --self-test`.
+
+### v4.0.0 local authorization and timed relock
+
+Physical lock output is **off by default**. Rebuild the program and its
+modules together. Only the local PIN and fingerprint verifiers feed the
+access controller. The camera, face preview, mobile viewer and notification
+socket have no authority to release the lock. The v3.2.1 verification result
+messages continue to report the individual factor outcome. A successful
+voice prompt or a successful factor alone does not confirm a release.
+
+| Setting | Behavior |
+| --- | --- |
+| `TEAM12_LOCK_MODE` | `off` preserves the original behavior. `simulate` uses an in-memory lock output. `gpio` uses the configured libgpiod 1.x output. |
+| `TEAM12_LOCK_POLICY` | `either` (default), `pin`, `finger` or `both`. For `both`, enter the correct PIN, then start and complete a fresh fingerprint check within 15 seconds. |
+| `TEAM12_LOCK_HOLD_MS` | 100–10000 ms from the grant. The simulation defaults to 3000 ms. The GPIO backend requires an explicit value. |
+| `TEAM12_LOCK_LINE` and `TEAM12_LOCK_ACTIVE` | Required in GPIO mode. Use the verified line offset and `high` or `low` for the external driver's release command. There is no default assignment. |
+| `TEAM12_ACCESS_CSV` | Optional new path for a private trace of grants and output writes. Normal shutdown saves up to 60,000 rows. An overflow invalidates the trace. |
+
+Rejection, cancellation, administrative operations, expired factors and
+invalid scans clear pending authorization. Enrolling or erasing fingerprints
+and changing the PIN still use the original management PIN checks. These
+operations never grant access. The policy combines factors at the device
+level and does not establish that two factors belong to the same person.
+
+A single worker controls the output. Repeated successes during the release
+interval are discarded. A grant delayed more than 100 ms before dispatch
+is dropped. Shutdown attempts to restore the inactive level before waiting
+for the sensor workers. A write error blocks further grants until restart.
+Inspect the actual output and mechanism after a fault.
+
+Only use an isolated test setup with a compatible external driver that
+returns to its inactive state without a release signal. The GPIO pin is
+not a motor power source. Verify the chip mapping, power interface,
+inactive bias, independent hardware timeout and emergency egress before
+connecting a lock. Software timers cannot enforce a hard cutoff after
+process failure. Linux may release control of the line on process exit.
+See the [Raspberry Pi GPIO guidance](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio)
+and [Linux line lifetime](https://docs.kernel.org/userspace-api/gpio/gpio-v2-get-line-ioctl.html).
+
+Use the [bench procedure and offline analyzer](mutex/bench/ACCESS.md) for
+the 100-cycle hardware-free test and separate physical measurements.
+The main program in simulation mode still starts the other device modules.
+For a completely hardware-free test, run the portable CTest targets.
 
 ### v3.2.1 mobile alarm history and Web Push
 

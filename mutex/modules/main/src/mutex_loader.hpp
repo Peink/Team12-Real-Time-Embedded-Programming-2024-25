@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "access_controller.hpp"
 #include "mutex_node.hpp"
 namespace lcy {
 
@@ -20,6 +21,7 @@ class mutexLoader {
  private:
   team12::InputPressure pressure_;
   std::unique_ptr<team12::timing::Recorder> timing_;
+  std::unique_ptr<team12::access::Controller> access_;
   std::vector<std::shared_ptr<mutexNode>> node_objs_;
   void createNode(const mutexNode::AudioSink& audio);
 };

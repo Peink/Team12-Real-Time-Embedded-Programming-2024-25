@@ -36,6 +36,16 @@ namespace lcy {
 // Authentication results only. Never pass a PIN, sensor ID or raw key event.
 enum class UnlockResult { PinAccepted, PinRejected, FingerAccepted, FingerRejected };
 
+// Only local verification nodes receive this interface. The optional viewer
+// is a separate, one-way observer and cannot participate in authorization.
+class AccessGate {
+ public:
+  virtual ~AccessGate() = default;
+  virtual void beginFingerprint() noexcept = 0;
+  virtual void cancel() noexcept = 0;
+  virtual void verified(UnlockResult result) noexcept = 0;
+};
+
 class mutex_event_with_param {
  public:
   mutex_event_with_param() {
@@ -82,16 +92,23 @@ class mutexNode {
   void setTimingRecorder(team12::timing::Recorder* recorder) { timing_ = recorder; }
   void setAudioSink(AudioSink sink) { audio_ = std::move(sink); }
   void setUnlockSink(UnlockSink sink) { unlock_ = std::move(sink); }
+  void setAccessGate(AccessGate* gate) { access_ = gate; }
   void playVideo(const char* file) const { if (audio_) audio_(file); }
 
  protected:
-  void reportUnlock(UnlockResult result) const { if (unlock_) unlock_(result); }
+  void reportUnlock(UnlockResult result) const {
+    if (access_) access_->verified(result);
+    if (unlock_) unlock_(result);
+  }
+  void cancelAccess() const { if (access_) access_->cancel(); }
+  void beginFingerprint() const { if (access_) access_->beginFingerprint(); }
   team12::InputPressure* pressure_ = nullptr;
   team12::timing::Recorder* timing_ = nullptr;
 
  private:
   AudioSink audio_;
   UnlockSink unlock_;
+  AccessGate* access_ = nullptr;
 };
 }  // namespace lcy
 

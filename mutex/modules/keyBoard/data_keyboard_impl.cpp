@@ -163,6 +163,7 @@ void dataKeyBoardImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
   if (event.event_type != KEY_PRESS_EVENT) return;
   if (!event.param) {
     pad_.reset();
+    cancelAccess();
     return;
   }
   const int key = *static_cast<const int*>(event.param);
@@ -175,9 +176,18 @@ void dataKeyBoardImpl::hasEventCallback(lcy::mutex_event_with_param& event) {
         return result;
       });
 
+  // Digit entry is not a verification result. Management, cancellation and
+  // invalid input revoke any first factor or in-flight fingerprint request.
+  if (key != 15 && action != Action::Accepted && action != Action::Rejected)
+    cancelAccess();
   switch (action) {
     case Action::None: break;
     case Action::Accepted:
+      if (!authorizationCurrent()) {
+        cancelAccess();
+        playVideo("3.wav");
+        break;
+      }
       playVideo("1.wav");
       reportUnlock(lcy::UnlockResult::PinAccepted);
       break;
@@ -257,6 +267,9 @@ void dataKeyBoardImpl::scan() {
                       ? matrix_.sample(row, column) : Matrix::invalid;
         if (key != Matrix::idle) {
           if (key == Matrix::invalid || keys_.size() >= 8) {
+            // Invalidate a pending second factor immediately, even while
+            // the dispatcher is still finishing an earlier key event.
+            cancelAccess();
             if (pressure_ && key != Matrix::invalid && keys_.size() >= 8)
               pressure_->observe(Keypad::Clock::now(), {}, true);
             if (timing_ && valid)
@@ -296,6 +309,7 @@ void dataKeyBoardImpl::dispatch() {
       clearInputs();
       matrix_.requireRelease();
       lock.unlock();
+      cancelAccess();
       playVideo("3.wav");
       continue;
     }
@@ -312,6 +326,7 @@ void dataKeyBoardImpl::dispatch() {
       clearInputs();
       matrix_.requireRelease();
       lock.unlock();
+      cancelAccess();
       std::cerr << "Keyboard scan invalid or delayed. Input cancelled.\n";
       playVideo("9.wav");
       continue;
