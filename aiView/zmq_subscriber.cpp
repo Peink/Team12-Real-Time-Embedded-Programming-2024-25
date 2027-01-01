@@ -25,15 +25,12 @@ ZmqSubscriber::ZmqSubscriber(const VideoEndpoints& endpoints) {
   commands_.connect(endpoints.commands);
 }
 
-bool ZmqSubscriber::next(zmq::message_t& frame, bool& capture) {
+void ZmqSubscriber::next(zmq::message_t& frame, zmq::message_t& command) {
   zmq::pollitem_t items[] = {{commands_.handle(), 0, ZMQ_POLLIN, 0},
                              {video_.handle(), 0, ZMQ_POLLIN, 0}};
   zmq::poll(items, 2, std::chrono::milliseconds(100));
-  if (items[0].revents & ZMQ_POLLIN) {
-    zmq::message_t command;
-    if (commands_.recv(command, zmq::recv_flags::dontwait) &&
-        team12::video::isCapture(command.data(), command.size())) capture = true;
-  }
-  return (items[1].revents & ZMQ_POLLIN) &&
-         video_.recv(frame, zmq::recv_flags::dontwait).has_value();
+  if (items[0].revents & ZMQ_POLLIN)
+    (void)commands_.recv(command, zmq::recv_flags::dontwait);
+  if (items[1].revents & ZMQ_POLLIN)
+    (void)video_.recv(frame, zmq::recv_flags::dontwait);
 }

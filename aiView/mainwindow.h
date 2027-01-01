@@ -26,12 +26,14 @@ class MainWindow : public QMainWindow {
 
  private:
   void displayLatest();
+  void saveImage(const QImage& image);
   std::unique_ptr<Ui::MainWindow> ui;
   VideoReceiver receiver_;
   QTimer refresh_;
   QElapsedTimer frameAge_;
   QImage image_;
   int remaining_ = 0;
+  team12::video::CaptureClock::time_point captureUntil_{};
   QThreadPool saves_;
   int pending_ = 0;
   unsigned fileNumber_ = 0;

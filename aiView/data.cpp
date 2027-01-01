@@ -25,10 +25,20 @@ void VideoReceiver::run(VideoEndpoints endpoints) {
   using namespace team12::video;
   try {
     ZmqSubscriber receiver(endpoints);
-    bool capture = false;
+    CaptureMatcher matcher;
+    QImage previous;
     while (running_) {
-      zmq::message_t packet;
-      if (!receiver.next(packet, capture)) continue;
+      zmq::message_t packet, command;
+      receiver.next(packet, command);
+      const auto now = CaptureClock::now();
+      if (command.size()) {
+        if (const auto until = matcher.command(command.data(), command.size(), now)) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          latest_.capture = previous;
+          latest_.captureUntil = *until;
+        }
+      }
+      if (!packet.size()) continue;
       FrameView frame;
       if (!decode(packet.data(), packet.size(), frame)) continue;
 
@@ -36,10 +46,14 @@ void VideoReceiver::run(VideoEndpoints endpoints) {
       QImage image(kWidth, kHeight, QImage::Format_RGB888);
       if (image.isNull() || image.bytesPerLine() != kStride) continue;
       std::memcpy(image.bits(), frame.rgb, kPixels);
+      previous = image;  // QImage shares the immutable pixel buffer.
+      const auto until = matcher.frame(frame, now);
       std::lock_guard<std::mutex> lock(mutex_);
       latest_.image = std::move(image);
-      latest_.capture = latest_.capture || capture;
-      capture = false;
+      if (until) {
+        latest_.capture = latest_.image;
+        latest_.captureUntil = *until;
+      }
     }
   } catch (const std::exception& error) {
     std::cerr << "Video receiver stopped: " << error.what() << '\n';

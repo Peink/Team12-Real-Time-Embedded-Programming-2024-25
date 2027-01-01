@@ -14,7 +14,7 @@ struct VideoEndpoints {
 class ZmqSubscriber {
  public:
   explicit ZmqSubscriber(const VideoEndpoints& endpoints);
-  bool next(zmq::message_t& frame, bool& capture);
+  void next(zmq::message_t& frame, zmq::message_t& command);
 
  private:
   zmq::context_t context_{1};

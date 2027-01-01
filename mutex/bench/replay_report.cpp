@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -134,6 +135,33 @@ Experiment collect(Read read) {
   return data;
 }
 
+// Use the same statistic for the published CSV and for regression checks.
+// Pair by round before taking the median, so run order stays meaningful.
+Run summarize(const Group& group) {
+  Run total;
+  total.period = group.front().period;
+  for (const auto& run : group) {
+    total.inputs += run.inputs;
+    total.missing += run.missing;
+    total.late += run.late;
+    total.gaps += run.gaps;
+    total.stalls += run.stalls;
+    total.maxResponse = std::max(total.maxResponse, run.maxResponse);
+    total.maxScan = std::max(total.maxScan, run.maxScan);
+  }
+  auto median = [&](double Run::*field) {
+    std::array<double, 5> v{};
+    for (std::size_t i = 0; i < v.size(); ++i) v[i] = group[i].*field;
+    std::sort(v.begin(), v.end());
+    return v[2];
+  };
+  total.response = median(&Run::response);
+  total.scan = median(&Run::scan);
+  total.deltaResponse = median(&Run::deltaResponse);
+  total.deltaScan = median(&Run::deltaScan);
+  return total;
+}
+
 void report(const Experiment& data, std::ostream& out) {
   out << "group,round,inputs,period_ms,responses,scan_intervals,missing,late,gaps_over_25ms,"
          "response_p99_ms,scan_p99_ms,response_max_ms,scan_max_ms,worst_response_p99_ms,"
@@ -160,31 +188,51 @@ void report(const Experiment& data, std::ostream& out) {
       out << '\n';
     };
 
-    Run total;
-    total.period = group[0].period;
-    for (std::size_t i = 0; i < group.size(); ++i) {
-      const auto& run = group[i];
-      emit(run, std::to_string(i + 1), false);
-      total.inputs += run.inputs;
-      total.missing += run.missing;
-      total.late += run.late;
-      total.gaps += run.gaps;
-      total.stalls += run.stalls;
-      total.maxResponse = std::max(total.maxResponse, run.maxResponse);
-      total.maxScan = std::max(total.maxScan, run.maxScan);
-    }
-    auto median = [&](double Run::*field) {
-      std::array<double, 5> v{};
-      for (std::size_t i = 0; i < v.size(); ++i) v[i] = group[i].*field;
-      std::sort(v.begin(), v.end());
-      return v[2];
-    };
-    total.response = median(&Run::response);
-    total.scan = median(&Run::scan);
-    total.deltaResponse = median(&Run::deltaResponse);
-    total.deltaScan = median(&Run::deltaScan);
-    emit(total, "summary", true);
+    for (std::size_t i = 0; i < group.size(); ++i)
+      emit(group[i], std::to_string(i + 1), false);
+    emit(summarize(group), "summary", true);
   }
+}
+
+bool checkCi(const Experiment& data, const Run& normal, const Run& mixed,
+             std::ostream& out) {
+  // collect() has already checked that all 25 schedules match.
+  const auto& first = data.front().front();
+  check(first.inputs == 25 && first.period == 200000, "expected 25 inputs at 5 Hz per round");
+  check(normal.inputs == 20 && normal.period == 500000, "normal_2hz.csv requires 20 inputs at 2 Hz");
+  check(mixed.inputs == 100 && mixed.period == 200000, "mixed.csv requires 100 inputs at 5 Hz");
+  bool passed = true;
+  auto deadlines = [&](const std::string& file, const Run& run) {
+    if (run.missing || run.late) {
+      out << "FAIL " << file << " missing=" << run.missing << " late=" << run.late
+          << " (limit 0 for both, deadline 100 ms)\n";
+      passed = false;
+    }
+  };
+  auto limit = [&](View group, View name, double ms, int maxMs) {
+    // Samples are integral microseconds. Round away subtraction noise at exactly 10 ms.
+    const bool ok = std::llround(ms * 1000) <= maxMs * 1000;
+    out << (ok ? "PASS " : "FAIL ") << group << ' ' << name << '=' << ms
+        << " ms (limit " << maxMs << " ms)\n";
+    passed &= ok;
+  };
+  out << std::fixed << std::setprecision(3);
+  // v3 is an immutable reference. Enforce every deadline on the candidate,
+  // including the two independent runs, even if a percentile hides an outlier.
+  deadlines("normal_2hz.csv", normal);
+  deadlines("mixed.csv", mixed);
+  for (std::size_t g = 1; g < data.size(); ++g) {
+    const auto& group = data[g];
+    for (std::size_t i = 0; i < group.size(); ++i)
+      deadlines(std::string(groups[g]) + "_" + std::to_string(i + 1) + ".csv", group[i]);
+    const auto total = summarize(group);
+    limit(groups[g], "median_response_p99", total.response, 60);
+    limit(groups[g], "median_scan_p99", total.scan, 15);
+    if (baseline[g] >= 0 && View(groups[baseline[g]]) == "control")
+      limit(groups[g], "median_paired_response_p99_delta", total.deltaResponse, 10);
+  }
+  out << (passed ? "PASS" : "FAIL") << " CI replay checks\n";
+  return passed;
 }
 
 void selfTest() {
@@ -237,22 +285,84 @@ void selfTest() {
         text.find("after,summary,505,200,500,500,5,5,5,4.000,25.000,100.001,25.001,"
                   "8.000,25.000,v3,1.000,0.000\n") != std::string::npos &&
         text.find(",control,0.000,0.000\n") != std::string::npos, "paired medians");
+
+  // Boundary checks and independent failures. Two noisy rounds cannot fail
+  // a five-round median, but a single lost or late event must never disappear.
+  Run normal, mixed;
+  normal.inputs = 20;
+  normal.period = 500000;
+  mixed.inputs = 100;
+  mixed.period = 200000;
+  auto candidate = collect([](const std::string& file) {
+    Run sample;
+    sample.inputs = 25;
+    sample.period = 200000;
+    sample.scan = 15;
+    sample.response = file.find("control_") == 0 ? 50 : 60;
+    return sample;
+  });
+  auto gate = [&] {
+    std::ostringstream log;
+    return checkCi(candidate, normal, mixed, log);
+  };
+  check(gate(), "inclusive CI limits");
+  candidate[1][0].missing = 1;
+  check(!gate(), "undetected missing input");
+  candidate[1][0].missing = 0;
+  candidate[3][4].late = 1;
+  check(!gate(), "undetected late input");
+  candidate[3][4].late = 0;
+  normal.missing = 1;
+  check(!gate(), "2 Hz miss");
+  normal.missing = 0;
+  mixed.late = 1;
+  check(!gate(), "mixed workload deadline");
+  mixed.late = 0;
+  --mixed.inputs;
+  reject(gate);
+  ++mixed.inputs;
+  auto sustained = [&](Group& group, double Run::*field) {
+    const double saved = group[0].*field;
+    for (int i = 0; i < 3; ++i) {
+      group[i].*field = saved + 0.001;
+      check(gate() == (i < 2), "five-round CI median");
+    }
+    for (auto& item : group) item.*field = saved;
+  };
+  sustained(candidate[1], &Run::response);
+  sustained(candidate[2], &Run::scan);
+  sustained(candidate[3], &Run::deltaResponse);
+  sustained(candidate[4], &Run::deltaResponse);
 }
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 2) {
-    std::cerr << "Usage: team12_replay_report DIRECTORY | --self-test\n";
+  const bool gate = argc == 3 && View(argv[1]) == "--check";
+  if (!gate && (argc != 2 || View(argv[1]) == "--check")) {
+    std::cerr << "Usage: team12_replay_report [--check] DIRECTORY | --self-test\n";
     return 2;
   }
   try {
     if (View(argv[1]) == "--self-test") selfTest();
     else {
-      const auto data = collect([&](const std::string& file) {
-        std::ifstream in(std::filesystem::path(argv[1]) / file);
+      const std::filesystem::path dir(argv[gate ? 2 : 1]);
+      auto load = [&](const std::string& file) {
+        std::ifstream in(dir / file);
         check(in.is_open(), "cannot open replay");
         return parse(in);
-      });
+      };
+      const auto data = collect(load);
+      if (gate) {
+        auto standalone = [&](const std::string& file) {
+          try { return load(file); }
+          catch (const std::exception& e) { throw std::runtime_error(file + ": " + e.what()); }
+        };
+        const auto normal = standalone("normal_2hz.csv");
+        const auto mixed = standalone("mixed.csv");
+        const bool passed = checkCi(data, normal, mixed, std::cout);
+        check(bool(std::cout.flush()), "check output write failed");
+        return passed ? 0 : 3;
+      }
       report(data, std::cout);
       check(bool(std::cout.flush()), "summary write failed");
     }

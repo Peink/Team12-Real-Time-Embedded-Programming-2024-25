@@ -29,9 +29,7 @@ void AudioPlayer::stop() {
 void AudioPlayer::enqueue(const char* file) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (stopping_ || !file) return;
-  // Do not replay a long backlog of stale step-by-step instructions.
-  if (clips_.size() >= 4) clips_.clear();
-  clips_.push_back({file, Clock::now()});
+  clips_.enqueue(file, Clock::now());
   ready_.notify_one();
 }
 
@@ -40,10 +38,9 @@ void AudioPlayer::run() {
     std::unique_lock<std::mutex> lock(mutex_);
     ready_.wait(lock, [this] { return stopping_ || !clips_.empty(); });
     if (stopping_) return;
-    auto clip = std::move(clips_.front());
-    clips_.pop_front();
+    auto clip = clips_.take(Clock::now());
     lock.unlock();
-    if (Clock::now() - clip.requested < 2s) play(clip.name);
+    if (clip) play(*clip);
   }
 }
 

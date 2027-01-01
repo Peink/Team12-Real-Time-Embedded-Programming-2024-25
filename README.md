@@ -137,8 +137,9 @@ from the repository root after cloning. The Qt viewer is a separate program.
 ### Portable tests
 
 A C++17 compiler and CMake 3.16+ are enough to exercise event dispatch,
-startup order, simulated fingerprint replies, keypad state transitions and
-matrix debounce. Linux also runs storage fault tests in a temporary directory
+startup order, simulated fingerprint replies, keypad state transitions,
+matrix debounce, speech scheduling, capture timing and replay checks.
+Linux also runs storage fault tests in a temporary directory
 using a linker with GNU `--wrap` support. Tests use synthetic PINs only.
 
 ```sh
@@ -189,6 +190,33 @@ The viewer executable is `aiView/build/aiView`. Set `TEAM12_VIDEO_HOST`
 to the device address before a bench test. Video uses port 5557 and capture
 requests use 5558. Use Qt 5.15. Test the viewer without an external camera
 using `QT_QPA_PLATFORM=offscreen aiView/build/aiView --self-test`.
+
+### v3.1.1 upgrade
+
+**Upgrade aiView before the device.** The RGB video formats are unchanged.
+An older viewer can display video from the updated publisher but cannot
+interpret its new automatic capture command. The updated viewer still
+accepts the original `start_capture` command for one second after receipt.
+That command contains no frame number and can only select the next image.
+
+The new 30-byte command on 5558 identifies the event, the target frame
+and the remaining part of the publisher's one-second window. The viewer
+uses its own monotonic clock, so the two machines need no shared clock.
+Network transit time is outside this estimate. The receiver can match
+the most recently received frame if the video arrives first. When the
+target is lost, the viewer skips the capture. It keeps the matched image
+separate from the preview and stops the burst after ten pictures or
+expiry, whichever comes first. Manual saves still use the displayed frame.
+
+Speech keeps at most four pending clips. Step prompts expire after two
+seconds. Results and errors expire after ten seconds. A newer result for
+the same operation replaces an older pending one, and repeated errors
+cannot continuously preempt results. The current clip finishes normally.
+The erase warning remains a separate GPIO signal.
+
+CI now checks recorded deadlines and latency after the mixed workload.
+See [replay checks](mutex/bench/INTEGRATION.md#ci-replay-checks) for the
+limits, inputs and exit codes.
 
 ### Board profiling and migration
 

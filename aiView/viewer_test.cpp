@@ -30,6 +30,15 @@ bool until(Action send, Done done) {
   return false;
 }
 
+void pumpFor(int milliseconds) {
+  QElapsedTimer clock;
+  clock.start();
+  while (clock.elapsed() < milliseconds) {
+    QApplication::processEvents();
+    QThread::msleep(10);
+  }
+}
+
 bool exercise() {
   zmq::context_t context(1);
   zmq::socket_t video(context, zmq::socket_type::pub);
@@ -91,10 +100,51 @@ bool exercise() {
         return !picture.isNull() && picture.pixelColor(0, 0) == QColor(Qt::blue);
       })) return false;
 
+  // Simulate a command followed by 1.5 seconds of video loss. The old
+  // subscriber kept this flag until the first unrelated frame after recovery.
+  for (int i = 0; i < 3; ++i) {
+    orders.send(zmq::buffer(kCapture, sizeof(kCapture) - 1), zmq::send_flags::none);
+    pumpFor(30);
+  }
+  pumpFor(1500);
+  pixels[0] = 255;
+  pixels[2] = 0;
+  if (!until([&] { send(kCompactSize); }, [&] { return displayed(Qt::red); }))
+    return false;
+  pumpFor(200);
+  if (files().size() != 1) return false;
+
+  // Frame first. Keep the GUI idle while a delayed command and a newer
+  // preview arrive. The saved pixels must still be those of the red target.
+  const auto trigger = encodeCapture(1, seq - 1, false, kCaptureLifetimeNs);
+  orders.send(zmq::buffer(trigger.data(), trigger.size()), zmq::send_flags::none);
+  QThread::msleep(100);
+  pixels[0] = 0;
+  pixels[1] = 255;
+  send(kCompactSize);
+  QThread::msleep(100);
+  if (!until([] {}, [&] {
+        const auto names = files();
+        if (names.size() < 2 || !displayed(Qt::green)) return false;
+        QImage target(names[1]);
+        return !target.isNull() && target.pixelColor(0, 0) == QColor(Qt::red);
+      })) return false;
+
+  // Expire the remainder of a ten-picture burst, too.
+  pumpFor(1200);
+  const auto before = files().size();
+  pixels[1] = 0;
+  pixels[2] = 255;
+  if (!until([&] { send(kCompactSize); }, [&] { return displayed(Qt::blue); }))
+    return false;
+  pumpFor(200);
+  if (files().size() != before) return false;
+
+  // Legacy command compatibility while the stream is live.
   if (!until([&] {
         orders.send(zmq::buffer(kCapture, sizeof(kCapture) - 1), zmq::send_flags::none);
         send(kCompactSize);
-      }, [&] { return files().size() >= 2; })) return false;
+      }, [&] { return files().size() > before; })) return false;
   return true;
 }
 }  // namespace
@@ -109,6 +159,7 @@ int viewerTest() {
     std::cerr << "Viewer loopback failed\n";
     return 1;
   }
-  std::cout << "Legacy, timed and compact RGB, manual and triggered capture, clean exit passed\n";
+  std::cout << "Legacy, timed and compact RGB, manual and frame-bound capture, "
+               "outage recovery, burst expiry and clean exit passed\n";
   return 0;
 }

@@ -161,10 +161,10 @@ bool publish(const Camera& camera) {
     bool accept = true;
     unsigned calls = 0;
     FrameView frame;
-    bool capture = false;
+    std::optional<CaptureRequest> capture;
     bool write(const void* data, std::size_t size) {
       ++calls;
-      capture = isCapture(data, size);
+      capture = decodeCapture(data, size);
       return (capture || decode(data, size, frame)) && accept;
     }
   } video, commands;
@@ -174,18 +174,29 @@ bool publish(const Camera& camera) {
   CHECK(output.encodeFailures == 1 && video.calls == 0 && commands.calls == 0);
   output.send(camera, 0, 1, 2);
   CHECK(output.accepted == 1 && output.captures == 1 && commands.capture);
+  CHECK(commands.capture->id == 1 && commands.capture->number == 0 &&
+        commands.capture->remainingNs == kCaptureLifetimeNs - 1 && commands.capture->timed);
   CHECK(video.frame.timed() && video.frame.capturedNs == camera.capturedNs());
   video.accept = commands.accept = false;
   output.send(camera, 1, 2, 3);
-  CHECK(output.commandFailures == 1 && output.sendFailures == 1);
-  video.accept = commands.accept = true;
-  output.send(camera, 2, 1, 1'000'000'002);
+  CHECK(output.commandFailures == 0 && output.sendFailures == 1 && commands.calls == 1);
+  video.accept = true;
+  output.send(camera, 2, 3, 4);
+  CHECK(output.commandFailures == 1 && commands.calls == 2);
+  commands.accept = true;
+  output.send(camera, 3, 1, 1'000'000'001);
   CHECK(output.expired == 1 && commands.calls == 2);
-  CHECK(output.accepted == 2 && video.calls == 3 && video.frame.frameNumber == 2);
-  output.send(camera, 3, 0, 4, true);
-  CHECK(video.frame.pressure && video.frame.frameNumber == 3 && commands.calls == 2);
-  output.send(camera, 4, 0, 5);
-  CHECK(!video.frame.pressure && video.frame.timed() && video.frame.frameNumber == 4);
+  CHECK(output.accepted == 3 && video.calls == 4 && video.frame.frameNumber == 3);
+  output.send(camera, 4, 0, 4, true);
+  CHECK(video.frame.pressure && video.frame.frameNumber == 4 && commands.calls == 2);
+  output.send(camera, 5, 0, 5);
+  CHECK(!video.frame.pressure && video.frame.timed() && video.frame.frameNumber == 5);
+  for (const auto size : {kCompactSize, kLegacySize}) {
+    CameraOutput plain(video, commands, size);
+    plain.send(camera, 65537, 6, 7);
+    CHECK(commands.capture && commands.capture->number == 65537 && !commands.capture->timed);
+    CHECK(!video.frame.timed() && video.frame.sequence == 1);
+  }
   return true;
 }
 

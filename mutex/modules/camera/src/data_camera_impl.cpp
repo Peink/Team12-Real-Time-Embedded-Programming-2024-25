@@ -53,7 +53,12 @@ void dataCameraImpl::run() {
         gate_.wait(delay);
       },
       [&](const Camera& camera, std::uint64_t number) {
-        const auto requested = captureRequestedNs_.exchange(0);
+        // An alarm may arrive during decoding. Leave it for a frame dequeued
+        // after that alarm, without consuming a newer concurrent request.
+        auto requested = captureRequestedNs_.load();
+        if (requested && (camera.capturedNs() < requested ||
+                          !captureRequestedNs_.compare_exchange_strong(requested, 0)))
+          requested = 0;
         if (gate_.active())
           output.send(camera, number, requested, monotonicNs(),
                       signalPressure && pressure_->active());

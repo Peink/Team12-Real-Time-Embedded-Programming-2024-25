@@ -59,6 +59,30 @@ output. Keep the original replay exit codes and logs. These CSVs lack a final
 record count or unexpected-event counter, so a valid-looking partial file
 or a failed producer cannot always be detected from the CSV alone.
 
+### CI replay checks
+
+Use `team12_replay_report --check measurements` to enforce the v3.1.1
+software checks. The default report command still writes the same CSV
+and allows analysis of failed runs. Use one directory per architecture.
+
+The check requires the 25 paired files above with 25 inputs each at 5 Hz,
+`normal_2hz.csv` with 20 inputs at 2 Hz and `mixed.csv` with 100 inputs
+at 5 Hz. The v3 group is a historical reference only.
+
+| Check | Applied to | Passing value |
+| --- | --- | --- |
+| Missing responses and responses over 100 ms | Every candidate round, normal and mixed | Zero of each |
+| Median of five response P99 values | after, control, vision and full separately | ≤ 60 ms |
+| Median of five scan interval P99 values | Same four groups | ≤ 15 ms |
+| Median of five differences in response P99 | vision minus control, full minus control, paired by round | ≤ 10 ms |
+
+Five rounds tolerate two noisy percentile measurements. A single miss or
+response over 100 ms still fails the check. Exit 0 means all checks passed,
+1 means invalid input or an I/O error, 2 means incorrect usage and 3 means
+a regression. The workflow retains the CSVs and the check log on regression.
+These measurements cover simulated input to the software observer. Verify
+electrical feedback independently on the board.
+
 ## Later acceptance on an isolated Raspberry Pi 5
 
 Record Git SHA, OS, kernel, scheduling policy, board revision, power and

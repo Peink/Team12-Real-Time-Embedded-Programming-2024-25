@@ -7,10 +7,13 @@
 #include <thread>
 
 #include "zmq_subscriber.hpp"
+#include "../mutex/modules/camera/capture_timing.hpp"
 
 struct DisplayFrame {
   QImage image;
-  bool capture = false;
+  // A newer preview must never overwrite the frame selected by an alarm.
+  QImage capture;
+  team12::video::CaptureClock::time_point captureUntil{};
 };
 
 class VideoReceiver {

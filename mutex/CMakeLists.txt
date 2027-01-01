@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mutex LANGUAGES CXX)
+project(mutex VERSION 3.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,6 +55,13 @@ if(BUILD_TESTING)
 
     add_executable(video_packet_test tests/video_packet_test.cpp)
     add_test(NAME video_packet COMMAND video_packet_test)
+
+    add_executable(capture_timing_test tests/capture_timing_test.cpp)
+    add_test(NAME capture_timing COMMAND capture_timing_test)
+
+    add_executable(audio_queue_test tests/audio_queue_test.cpp)
+    target_include_directories(audio_queue_test PRIVATE modules/main/src)
+    add_test(NAME audio_queue COMMAND audio_queue_test)
 
     add_executable(dispatch_test tests/dispatch_test.cpp)
     target_include_directories(dispatch_test PRIVATE include)

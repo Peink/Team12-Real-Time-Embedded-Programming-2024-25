@@ -38,6 +38,14 @@ MainWindow::~MainWindow() {
 
 void MainWindow::displayLatest() {
   const auto next = receiver_.take();
+  const auto now = team12::video::CaptureClock::now();
+  if (now >= captureUntil_) remaining_ = 0;
+  const bool triggered = !next.capture.isNull() && now < next.captureUntil;
+  if (triggered) {
+    saveImage(next.capture);
+    captureUntil_ = next.captureUntil;
+    remaining_ = 9;
+  }
   if (next.image.isNull()) {
     if (!image_.isNull() && frameAge_.elapsed() > 2000) {
       image_ = QImage();
@@ -51,15 +59,18 @@ void MainWindow::displayLatest() {
   image_ = next.image;
   ui->PictureView->setPixmap(QPixmap::fromImage(image_));
   ui->pushButton->setEnabled(true);
-  if (next.capture) remaining_ = 10;
-  if (remaining_ > 0) {
+  if (!triggered && remaining_ > 0) {
     --remaining_;
-    on_pushButton_clicked();
+    saveImage(image_);
   }
 }
 
 void MainWindow::on_pushButton_clicked() {
-  if (image_.isNull()) return;
+  saveImage(image_);
+}
+
+void MainWindow::saveImage(const QImage& image) {
+  if (image.isNull()) return;
   if (pending_ >= 10) {
     statusBar()->showMessage(tr("Picture queue full"), 3000);
     return;
@@ -67,7 +78,7 @@ void MainWindow::on_pushButton_clicked() {
   const auto stamp = QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss-zzz");
   const auto name = QString("picture-%1-%2.png").arg(stamp).arg(++fileNumber_);
   ++pending_;
-  saves_.start(QRunnable::create([this, image = image_, name] {
+  saves_.start(QRunnable::create([this, image, name] {
     const bool saved = image.save(name, "PNG");
     QMetaObject::invokeMethod(this, [this, name, saved] {
       --pending_;

@@ -47,8 +47,9 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake --build mutex/build/sanitize -j2 --target keypad_test keypad_matrix_test \
             pin_store_test keypad_adapter_test keypad_scan_test erase_warning_test \
-            finger_runtime_test camera_test video_packet_test runtime_trace_test team12_trace_report team12_replay_report
-          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|finger_runtime|camera_buffers|video_packet|runtime_trace|trace_report|replay_report'
+            finger_runtime_test camera_test video_packet_test audio_queue_test capture_timing_test \
+            runtime_trace_test team12_trace_report team12_replay_report
+          ctest --test-dir mutex/build/sanitize --output-on-failure -R 'keypad|pin_store|erase_warning|finger_runtime|camera_buffers|video_packet|audio_queue|capture_timing|runtime_trace|trace_report|replay_report'
       - name: Check staged installation without starting hardware
         run: |
           make -C mutex install PREFIX="$RUNNER_TEMP/stage"
@@ -155,8 +156,16 @@ jobs:
           wait "$monitor"
           wait "$replay"
           head -5 measurements/system.csv
+      - name: Check candidate deadlines and five-round latency limits
+        shell: bash
+        run: |
+          set -o pipefail
+          mutex/build/arm/team12_replay_report --check measurements 2>&1 | tee measurements/check.log
       - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && hashFiles('measurements/*.csv') != '' }}
         with:
           name: replay-${{ matrix.runner }}
-          path: measurements/*.csv
+          path: |
+            measurements/*.csv
+            measurements/check.log
           if-no-files-found: error

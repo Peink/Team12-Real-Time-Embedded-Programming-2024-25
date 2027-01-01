@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "camera.hpp"
+#include "capture_timing.hpp"
 #include "video_packet.hpp"
 
 namespace team12::video {
@@ -81,14 +82,21 @@ class CameraOutput {
       ++encodeFailures;
       return;
     }
-    // Do not replay old capture requests after a prolonged camera outage.
-    if (requested) {
-      if (now < requested || now - requested > 1'000'000'000ULL) ++expired;
-      else if (commands_.write(kCapture, sizeof(kCapture) - 1)) ++captures;
-      else ++commandFailures;
+    // Never issue a capture command for a locally failed frame.
+    if (!video_.write(packet_.data(), size)) {
+      ++sendFailures;
+      return;
     }
-    if (video_.write(packet_.data(), size)) ++accepted;
-    else ++sendFailures;
+    ++accepted;
+    if (!requested) return;
+    if (now < requested || now - requested >= kCaptureLifetimeNs) {
+      ++expired;
+      return;
+    }
+    const auto command = encodeCapture(requested, number, wireSize_ == kTimedSize,
+                                       kCaptureLifetimeNs - (now - requested));
+    if (commands_.write(command.data(), command.size())) ++captures;
+    else ++commandFailures;
   }
 
   std::uint64_t accepted = 0, sendFailures = 0, encodeFailures = 0;
